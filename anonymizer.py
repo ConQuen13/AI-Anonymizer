@@ -1,12 +1,25 @@
 import json
 import re
+import time
 from pathlib import Path
+from threading import Event
 from typing import Callable, Optional
 import docx
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 import pymupdf
 import requests
+from locales import TRANSLATIONS
+
+
+class OperationCancelled(Exception):
+    """Raised when a document operation is cancelled at a safe checkpoint."""
+
+
+def _check_cancelled(cancel_event: Optional[Event]):
+    if cancel_event is not None and cancel_event.is_set():
+        raise OperationCancelled()
+
 
 PROVIDERS = {
     "Ollama (Lokal)": {
@@ -36,52 +49,17 @@ PROVIDERS = {
     },
 }
 
-CATEGORY_DEFINITIONS = {
-    "PERSON": {
-        "label": "Personennamen",
-        "prompt": "- PERSON: Vor- und Nachnamen (auch allein stehende Nachnamen oder Initialen in Unterschriftsblöcken)",
-        "example": '{"text": "Max Mustermann", "type": "PERSON"}',
-    },
-    "TITEL": {
-        "label": "Titel & Berufsbezeichnungen",
-        "prompt": "- TITEL: Akademische Grade und Berufsbezeichnungen (z. B. Dr., Prof., Dipl.-Ing., M.Sc., Rechtsanwalt, Sachverständiger)",
-        "example": '{"text": "Dr.", "type": "TITEL"}',
-    },
-    "FIRMA": {
-        "label": "Firmen, Kammern & Behörden",
-        "prompt": "- FIRMA: Unternehmen, Kammern (z. B. IHK, Handwerkskammer), Behörden, Gerichte, Verbände, Institutionen",
-        "example": '{"text": "Beispiel GmbH", "type": "FIRMA"}',
-    },
-    "STRASSE": {
-        "label": "Straßen & Hausnummern",
-        "prompt": "- STRASSE: Straßennamen, Wege, Plätze und zugehörige Hausnummern (z. B. Musterstraße 12a)",
-        "example": '{"text": "Musterstraße 12", "type": "STRASSE"}',
-    },
-    "ORT": {
-        "label": "Orte & Postleitzahlen",
-        "prompt": "- ORT: Postleitzahlen (PLZ), Städte, Gemeinden, Ortsteile (auch wenn sie Teil eines Kammer- oder Firmennamens sind)",
-        "example": '{"text": "München", "type": "ORT"}',
-    },
-    "DATUM": {
-        "label": "Datumsangaben",
-        "prompt": "- DATUM: Alle Datumsangaben (z. B. 12.05.2024, 12. Mai 2024, Mai 2024, Geburtsdaten)",
-        "example": '{"text": "12.05.2024", "type": "DATUM"}',
-    },
-    "KONTAKT": {
-        "label": "Kontaktdaten (E-Mail, Tel., Web)",
-        "prompt": "- KONTAKT: E-Mail-Adressen, Telefon- und Faxnummern, Webseiten/URLs",
-        "example": '{"text": "info@beispiel.de", "type": "KONTAKT"}',
-    },
-    "ID": {
-        "label": "Aktenzeichen, IBAN & IDs",
-        "prompt": "- ID: IBAN, BIC, Aktenzeichen, Gutachten-Nummern, Steuernummern, Handelsregisternummern",
-        "example": '{"text": "DE89370400440532013000", "type": "ID"}',
-    },
-}
+
+def format_duration(seconds: float) -> str:
+    """Formatiert Sekunden sauber als '12.4 s' oder '1m 14.2s'."""
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    mins = int(seconds // 60)
+    rem = seconds % 60
+    return f"{mins}m {rem:.1f}s"
 
 
 def fetch_available_models(provider: str, base_url: str, api_key: str = "") -> list[str]:
-    """Liest installierte bzw. verfügbare Modelle live vom gewählten Provider aus."""
     clean_url = base_url.rstrip("/")
     headers = {}
     if api_key.strip():
@@ -102,27 +80,22 @@ def fetch_available_models(provider: str, base_url: str, api_key: str = "") -> l
         return PROVIDERS.get(provider, {}).get("fallback_models", ["qwen3:14b"])
 
 
-def build_system_prompt(enabled_categories: list[str]) -> str:
-    active_keys = [k for k in enabled_categories if k in CATEGORY_DEFINITIONS]
+def build_system_prompt(enabled_categories: list[str], lang_code: str = "de") -> str:
+    t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
+    cat_defs = t["categories"]
+    active_keys = [k for k in enabled_categories if k in cat_defs]
     if not active_keys:
-        active_keys = list(CATEGORY_DEFINITIONS.keys())
+        active_keys = list(cat_defs.keys())
 
-    cat_lines = "\n".join(CATEGORY_DEFINITIONS[k]["prompt"] for k in active_keys)
-    examples = ", ".join(CATEGORY_DEFINITIONS[k]["example"] for k in active_keys[:3])
+    cat_lines = "\n".join(cat_defs[k]["prompt"] for k in active_keys)
+    examples = ", ".join(cat_defs[k]["example"] for k in active_keys[:3])
     allowed_types = ", ".join(active_keys)
 
-    return f"""Du bist ein extrem gründlicher Datenschutz-Prüfer für deutsche Gutachten und Verträge.
-Extrahiere AUSSCHLIESSLICH die folgenden ausgewählten Kategorien aus dem Text – ignoriere alle anderen Kategorien konsequent:
-
-{cat_lines}
-
-WICHTIGE REGELN:
-1. Gib EXAKT den Wortlaut zurück, wie er im Text steht.
-2. Erlaubte Werte für "type" sind NUR: {allowed_types}.
-3. Wenn mehrere ausgewählte Kategorien zusammenhängen, zerlege sie in Einzelteile (z. B. Titel und Name getrennt oder Ortsname zusätzlich aus einem Kammernamen herauslösen, sofern beide Kategorien aktiv sind).
-4. Gib NUR ein gültiges JSON-Objekt ohne Markdown oder Erklärungen zurück:
-{{"items": [{examples}]}}
-"""
+    return t["system_prompt_template"].format(
+        cat_lines=cat_lines,
+        allowed_types=allowed_types,
+        examples=examples,
+    )
 
 
 def query_llm(
@@ -133,13 +106,17 @@ def query_llm(
     api_key: str,
     system_prompt: str,
     allowed_categories: set[str],
-) -> list[dict]:
+    lang_code: str = "de",
+) -> tuple[list[dict], float]:
+    """Sendet einen Textblock an das LLM und gibt (gefundene_items, dauer_in_sekunden) zurück."""
     if not text_chunk.strip():
-        return []
+        return [], 0.0
 
+    t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
     clean_url = base_url.rstrip("/")
-    user_prompt = f"Extrahiere die gewünschten sensiblen Daten aus folgendem Textabschnitt:\n\n{text_chunk}"
+    user_prompt = t["user_prompt_template"].format(text=text_chunk)
 
+    t0 = time.perf_counter()
     if provider == "Ollama (Lokal)":
         payload = {
             "model": model_name,
@@ -168,14 +145,16 @@ def query_llm(
         response = requests.post(f"{clean_url}/chat/completions", headers=headers, json=payload, timeout=180)
         response.raise_for_status()
         raw_output = response.json()["choices"][0]["message"]["content"]
+    llm_duration = time.perf_counter() - t0
 
     raw_output = re.sub(r"<think>.*?</think>", "", raw_output, flags=re.DOTALL).strip()
     raw_output = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_output).strip()
     try:
         items = json.loads(raw_output).get("items", [])
-        return [i for i in items if i.get("type", "").upper() in allowed_categories]
+        filtered = [i for i in items if i.get("type", "").upper() in allowed_categories]
+        return filtered, llm_duration
     except json.JSONDecodeError:
-        return []
+        return [], llm_duration
 
 
 def build_replacement_map(all_items: list[dict]) -> dict[str, str]:
@@ -218,7 +197,8 @@ def remove_docx_images(doc) -> int:
 def replace_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]):
     if not paragraph.text:
         return
-    for original, placeholder in mapping.items():
+    for original in sorted(mapping.keys(), key=len, reverse=True):
+        placeholder = mapping[original]
         if original in paragraph.text:
             replaced_in_run = False
             for run in paragraph.runs:
@@ -242,31 +222,41 @@ def anonymize_document(
     enabled_categories: Optional[list[str]] = None,
     remove_images: bool = True,
     apply_existing_json: bool = False,
+    lang_code: str = "de",
     progress_callback: Optional[Callable[[float, str], None]] = None,
-) -> tuple[Path, Path]:
+    cancel_event: Optional[Event] = None,
+) -> dict:
+    t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
+    start_total = time.perf_counter()
+    total_ai_seconds = 0.0
+
     def report(progress: float, message: str):
         if progress_callback:
             progress_callback(progress, message)
 
+    _check_cancelled(cancel_event)
     active_cats = enabled_categories or []
     allowed_set = set(active_cats)
-    system_prompt = build_system_prompt(active_cats)
+    system_prompt = build_system_prompt(active_cats, lang_code)
 
     suffix = file_path.suffix.lower()
     log_path = file_path.with_name(f"{file_path.stem}_ersetzungen.json")
 
     if suffix == ".docx":
         doc = docx.Document(str(file_path))
+        _check_cancelled(cancel_event)
         all_paragraphs = get_all_docx_paragraphs(doc)
 
         if apply_existing_json and log_path.exists():
-            report(0.5, "Lade vorhandene JSON-Ersetzungsliste...")
+            _check_cancelled(cancel_event)
+            report(0.5, t["status_loading_json"])
             mapping = json.loads(log_path.read_text(encoding="utf-8"))
         elif not active_cats:
             mapping = {}
         else:
             chunks, current_chunk = [], ""
             for p in all_paragraphs:
+                _check_cancelled(cancel_event)
                 txt = p.text.strip()
                 if txt:
                     if len(current_chunk) + len(txt) > 3000:
@@ -279,44 +269,79 @@ def anonymize_document(
 
             found_items = []
             for idx, chunk in enumerate(chunks, 1):
-                report((idx - 1) / max(len(chunks), 1), f"Analysiere Block {idx}/{len(chunks)} ({model_name})...")
-                found_items.extend(query_llm(chunk, provider, base_url, model_name, api_key, system_prompt, allowed_set))
+                _check_cancelled(cancel_event)
+                elapsed_str = format_duration(time.perf_counter() - start_total)
+                base_msg = t["status_block"].format(idx=idx, total=len(chunks), model=model_name)
+                report((idx - 1) / max(len(chunks), 1), f"{base_msg} • {elapsed_str}")
+
+                items, dur = query_llm(
+                    chunk, provider, base_url, model_name, api_key, system_prompt, allowed_set, lang_code
+                )
+                _check_cancelled(cancel_event)
+                found_items.extend(items)
+                total_ai_seconds += dur
 
             mapping = build_replacement_map(found_items)
+            _check_cancelled(cancel_event)
             log_path.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        report(0.9, "Ersetze Begriffe im Word-Dokument...")
+        _check_cancelled(cancel_event)
+        report(0.9, t["status_apply_docx"])
         for p in all_paragraphs:
+            _check_cancelled(cancel_event)
             replace_in_paragraph(p, mapping)
+        _check_cancelled(cancel_event)
         if remove_images:
             remove_docx_images(doc)
 
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.docx")
+        _check_cancelled(cancel_event)
         doc.save(str(out_path))
-        report(1.0, f"Fertig! Gespeichert: {out_path.name}")
-        return out_path, log_path
+
+        total_elapsed = format_duration(time.perf_counter() - start_total)
+        ai_elapsed = format_duration(total_ai_seconds)
+        report(1.0, t["status_done"].format(elapsed=total_elapsed, ai_time=ai_elapsed, filename=out_path.name))
+        return {
+            "out_path": out_path,
+            "log_path": log_path,
+            "elapsed_str": total_elapsed,
+            "ai_time_str": ai_elapsed,
+        }
 
     elif suffix == ".pdf":
         doc = pymupdf.open(str(file_path))
+        _check_cancelled(cancel_event)
         if apply_existing_json and log_path.exists():
-            report(0.5, "Lade vorhandene JSON-Ersetzungsliste...")
+            _check_cancelled(cancel_event)
+            report(0.5, t["status_loading_json"])
             mapping = json.loads(log_path.read_text(encoding="utf-8"))
         elif not active_cats:
             mapping = {}
         else:
             found_items = []
             for page_num, page in enumerate(doc, 1):
-                report((page_num - 1) / max(len(doc), 1), f"Analysiere Seite {page_num}/{len(doc)} ({model_name})...")
-                found_items.extend(
-                    query_llm(page.get_text("text"), provider, base_url, model_name, api_key, system_prompt, allowed_set)
+                _check_cancelled(cancel_event)
+                elapsed_str = format_duration(time.perf_counter() - start_total)
+                base_msg = t["status_page"].format(idx=page_num, total=len(doc), model=model_name)
+                report((page_num - 1) / max(len(doc), 1), f"{base_msg} • {elapsed_str}")
+
+                items, dur = query_llm(
+                    page.get_text("text"), provider, base_url, model_name, api_key, system_prompt, allowed_set, lang_code
                 )
+                _check_cancelled(cancel_event)
+                found_items.extend(items)
+                total_ai_seconds += dur
 
             mapping = build_replacement_map(found_items)
+            _check_cancelled(cancel_event)
             log_path.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        report(0.9, "Schwärze Begriffe & Bilder im PDF...")
+        _check_cancelled(cancel_event)
+        report(0.9, t["status_apply_pdf"])
         for page in doc:
-            for original, placeholder in mapping.items():
+            _check_cancelled(cancel_event)
+            for original in sorted(mapping.keys(), key=len, reverse=True):
+                placeholder = mapping[original]
                 for rect in page.search_for(original):
                     page.add_redact_annot(rect, text=placeholder, fill=(0, 0, 0), text_color=(1, 1, 1))
             if remove_images:
@@ -326,8 +351,91 @@ def anonymize_document(
             page.apply_redactions()
 
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.pdf")
+        _check_cancelled(cancel_event)
         doc.save(str(out_path), garbage=4, deflate=True)
-        report(1.0, f"Fertig! Gespeichert: {out_path.name}")
-        return out_path, log_path
 
-    raise ValueError("Nur .docx und .pdf Dateien werden unterstützt.")
+        total_elapsed = format_duration(time.perf_counter() - start_total)
+        ai_elapsed = format_duration(total_ai_seconds)
+        report(1.0, t["status_done"].format(elapsed=total_elapsed, ai_time=ai_elapsed, filename=out_path.name))
+        return {
+            "out_path": out_path,
+            "log_path": log_path,
+            "elapsed_str": total_elapsed,
+            "ai_time_str": ai_elapsed,
+        }
+
+    raise ValueError("Only .docx and .pdf files are supported.")
+
+
+def deanonymize_document(
+    file_path: Path,
+    json_path: Path,
+    lang_code: str = "de",
+    progress_callback: Optional[Callable[[float, str], None]] = None,
+    cancel_event: Optional[Event] = None,
+) -> dict:
+    t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
+    start_total = time.perf_counter()
+
+    def report(progress: float, message: str):
+        if progress_callback:
+            progress_callback(progress, message)
+
+    _check_cancelled(cancel_event)
+    if not json_path.exists():
+        raise FileNotFoundError(f"JSON file not found: {json_path}")
+
+    _check_cancelled(cancel_event)
+    report(0.2, t["status_loading_json"])
+    raw_mapping: dict[str, str] = json.loads(json_path.read_text(encoding="utf-8"))
+    reverse_mapping = {placeholder: original for original, placeholder in raw_mapping.items() if placeholder}
+
+    suffix = file_path.suffix.lower()
+    clean_stem = file_path.stem.removesuffix("_anonymisiert")
+
+    if suffix == ".docx":
+        _check_cancelled(cancel_event)
+        report(0.5, t["status_restore_docx"])
+        doc = docx.Document(str(file_path))
+        _check_cancelled(cancel_event)
+        all_paragraphs = get_all_docx_paragraphs(doc)
+        for p in all_paragraphs:
+            _check_cancelled(cancel_event)
+            replace_in_paragraph(p, reverse_mapping)
+
+        out_path = file_path.with_name(f"{clean_stem}_restored.docx")
+        _check_cancelled(cancel_event)
+        doc.save(str(out_path))
+
+        total_elapsed = format_duration(time.perf_counter() - start_total)
+        report(1.0, t["status_done"].format(elapsed=total_elapsed, ai_time="0.0 s", filename=out_path.name))
+        return {"out_path": out_path, "elapsed_str": total_elapsed}
+
+    elif suffix == ".pdf":
+        doc = pymupdf.open(str(file_path))
+        _check_cancelled(cancel_event)
+        total_pages = max(len(doc), 1)
+        for idx, page in enumerate(doc, 1):
+            _check_cancelled(cancel_event)
+            report(0.4 + 0.5 * (idx / total_pages), t["status_restore_pdf"].format(idx=idx, total=total_pages))
+            for placeholder in sorted(reverse_mapping.keys(), key=len, reverse=True):
+                original = reverse_mapping[placeholder]
+                for rect in page.search_for(placeholder):
+                    page.add_redact_annot(
+                        rect,
+                        text=original,
+                        fontsize=max(rect.height * 0.78, 7),
+                        fill=(1, 1, 1),
+                        text_color=(0, 0, 0),
+                    )
+            page.apply_redactions()
+
+        out_path = file_path.with_name(f"{clean_stem}_restored.pdf")
+        _check_cancelled(cancel_event)
+        doc.save(str(out_path), garbage=4, deflate=True)
+
+        total_elapsed = format_duration(time.perf_counter() - start_total)
+        report(1.0, t["status_done"].format(elapsed=total_elapsed, ai_time="0.0 s", filename=out_path.name))
+        return {"out_path": out_path, "elapsed_str": total_elapsed}
+
+    raise ValueError("Only .docx and .pdf files are supported.")
