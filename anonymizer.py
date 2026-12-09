@@ -1,8 +1,8 @@
 import json
 import re
+import threading
 import time
 from pathlib import Path
-from threading import Event
 from typing import Callable, Optional
 import docx
 from docx.oxml.ns import qn
@@ -10,16 +10,6 @@ from docx.text.paragraph import Paragraph
 import pymupdf
 import requests
 from locales import TRANSLATIONS
-
-
-class OperationCancelled(Exception):
-    """Raised when a document operation is cancelled at a safe checkpoint."""
-
-
-def _check_cancelled(cancel_event: Optional[Event]):
-    if cancel_event is not None and cancel_event.is_set():
-        raise OperationCancelled()
-
 
 PROVIDERS = {
     "Ollama (Lokal)": {
@@ -50,8 +40,11 @@ PROVIDERS = {
 }
 
 
+class OperationCancelled(Exception):
+    pass
+
+
 def format_duration(seconds: float) -> str:
-    """Formatiert Sekunden sauber als '12.4 s' oder '1m 14.2s'."""
     if seconds < 60:
         return f"{seconds:.1f} s"
     mins = int(seconds // 60)
@@ -80,7 +73,7 @@ def fetch_available_models(provider: str, base_url: str, api_key: str = "") -> l
         return PROVIDERS.get(provider, {}).get("fallback_models", ["qwen3:14b"])
 
 
-def build_system_prompt(enabled_categories: list[str], lang_code: str = "de") -> str:
+def build_system_prompt(enabled_categories: list[str], lang_code: str = "de", enable_thinking: bool = False) -> str:
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
     cat_defs = t["categories"]
     active_keys = [k for k in enabled_categories if k in cat_defs]
@@ -91,11 +84,14 @@ def build_system_prompt(enabled_categories: list[str], lang_code: str = "de") ->
     examples = ", ".join(cat_defs[k]["example"] for k in active_keys[:3])
     allowed_types = ", ".join(active_keys)
 
-    return t["system_prompt_template"].format(
+    prompt = t["system_prompt_template"].format(
         cat_lines=cat_lines,
         allowed_types=allowed_types,
         examples=examples,
     )
+    if not enable_thinking:
+        prompt += "\n/no_think"
+    return prompt
 
 
 def query_llm(
@@ -107,9 +103,11 @@ def query_llm(
     system_prompt: str,
     allowed_categories: set[str],
     lang_code: str = "de",
+    num_ctx: int = 4096,
+    enable_thinking: bool = False,
+    temperature: float = 0.0,
 ) -> tuple[list[dict], float]:
-    """Sendet einen Textblock an das LLM und gibt (gefundene_items, dauer_in_sekunden) zurück."""
-    if not text_chunk.strip():
+    if len(text_chunk.strip()) < 20:
         return [], 0.0
 
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
@@ -123,8 +121,12 @@ def query_llm(
             "system": system_prompt,
             "prompt": user_prompt,
             "format": "json",
+            "think": enable_thinking,
             "stream": False,
-            "options": {"temperature": 0.0, "num_ctx": 8192},
+            "options": {
+                "temperature": temperature,
+                "num_ctx": num_ctx,
+            },
         }
         response = requests.post(f"{clean_url}/api/generate", json=payload, timeout=180)
         response.raise_for_status()
@@ -139,9 +141,13 @@ def query_llm(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": 0.0,
+            "temperature": temperature,
             "response_format": {"type": "json_object"},
         }
+        # Für OpenAI-/OpenRouter-Reasoning-Modelle (z. B. o3/gpt-5/qwen3)
+        if not enable_thinking and any(tag in model_name.lower() for tag in ("o1", "o3", "gpt-5", "qwen3", "r1")):
+            payload["reasoning_effort"] = "none"
+
         response = requests.post(f"{clean_url}/chat/completions", headers=headers, json=payload, timeout=180)
         response.raise_for_status()
         raw_output = response.json()["choices"][0]["message"]["content"]
@@ -223,32 +229,37 @@ def anonymize_document(
     remove_images: bool = True,
     apply_existing_json: bool = False,
     lang_code: str = "de",
+    num_ctx: int = 4096,
+    enable_thinking: bool = False,
+    temperature: float = 0.0,
+    chunk_size: int = 3500,
+    cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[float, str], None]] = None,
-    cancel_event: Optional[Event] = None,
 ) -> dict:
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
     start_total = time.perf_counter()
     total_ai_seconds = 0.0
 
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelled()
+
     def report(progress: float, message: str):
         if progress_callback:
             progress_callback(progress, message)
 
-    _check_cancelled(cancel_event)
     active_cats = enabled_categories or []
     allowed_set = set(active_cats)
-    system_prompt = build_system_prompt(active_cats, lang_code)
+    system_prompt = build_system_prompt(active_cats, lang_code, enable_thinking=enable_thinking)
 
     suffix = file_path.suffix.lower()
     log_path = file_path.with_name(f"{file_path.stem}_ersetzungen.json")
 
     if suffix == ".docx":
         doc = docx.Document(str(file_path))
-        _check_cancelled(cancel_event)
         all_paragraphs = get_all_docx_paragraphs(doc)
 
         if apply_existing_json and log_path.exists():
-            _check_cancelled(cancel_event)
             report(0.5, t["status_loading_json"])
             mapping = json.loads(log_path.read_text(encoding="utf-8"))
         elif not active_cats:
@@ -256,10 +267,9 @@ def anonymize_document(
         else:
             chunks, current_chunk = [], ""
             for p in all_paragraphs:
-                _check_cancelled(cancel_event)
                 txt = p.text.strip()
                 if txt:
-                    if len(current_chunk) + len(txt) > 3000:
+                    if len(current_chunk) + len(txt) > chunk_size:
                         chunks.append(current_chunk)
                         current_chunk = txt + "\n"
                     else:
@@ -269,50 +279,40 @@ def anonymize_document(
 
             found_items = []
             for idx, chunk in enumerate(chunks, 1):
-                _check_cancelled(cancel_event)
+                check_cancelled()
                 elapsed_str = format_duration(time.perf_counter() - start_total)
                 base_msg = t["status_block"].format(idx=idx, total=len(chunks), model=model_name)
                 report((idx - 1) / max(len(chunks), 1), f"{base_msg} • {elapsed_str}")
 
                 items, dur = query_llm(
-                    chunk, provider, base_url, model_name, api_key, system_prompt, allowed_set, lang_code
+                    chunk, provider, base_url, model_name, api_key, system_prompt, allowed_set,
+                    lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
                 )
-                _check_cancelled(cancel_event)
                 found_items.extend(items)
                 total_ai_seconds += dur
 
+            check_cancelled()
             mapping = build_replacement_map(found_items)
-            _check_cancelled(cancel_event)
             log_path.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        _check_cancelled(cancel_event)
+        check_cancelled()
         report(0.9, t["status_apply_docx"])
         for p in all_paragraphs:
-            _check_cancelled(cancel_event)
             replace_in_paragraph(p, mapping)
-        _check_cancelled(cancel_event)
         if remove_images:
             remove_docx_images(doc)
 
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.docx")
-        _check_cancelled(cancel_event)
         doc.save(str(out_path))
 
         total_elapsed = format_duration(time.perf_counter() - start_total)
         ai_elapsed = format_duration(total_ai_seconds)
         report(1.0, t["status_done"].format(elapsed=total_elapsed, ai_time=ai_elapsed, filename=out_path.name))
-        return {
-            "out_path": out_path,
-            "log_path": log_path,
-            "elapsed_str": total_elapsed,
-            "ai_time_str": ai_elapsed,
-        }
+        return {"out_path": out_path, "log_path": log_path, "elapsed_str": total_elapsed, "ai_time_str": ai_elapsed}
 
     elif suffix == ".pdf":
         doc = pymupdf.open(str(file_path))
-        _check_cancelled(cancel_event)
         if apply_existing_json and log_path.exists():
-            _check_cancelled(cancel_event)
             report(0.5, t["status_loading_json"])
             mapping = json.loads(log_path.read_text(encoding="utf-8"))
         elif not active_cats:
@@ -320,26 +320,25 @@ def anonymize_document(
         else:
             found_items = []
             for page_num, page in enumerate(doc, 1):
-                _check_cancelled(cancel_event)
+                check_cancelled()
                 elapsed_str = format_duration(time.perf_counter() - start_total)
                 base_msg = t["status_page"].format(idx=page_num, total=len(doc), model=model_name)
                 report((page_num - 1) / max(len(doc), 1), f"{base_msg} • {elapsed_str}")
 
                 items, dur = query_llm(
-                    page.get_text("text"), provider, base_url, model_name, api_key, system_prompt, allowed_set, lang_code
+                    page.get_text("text"), provider, base_url, model_name, api_key, system_prompt, allowed_set,
+                    lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
                 )
-                _check_cancelled(cancel_event)
                 found_items.extend(items)
                 total_ai_seconds += dur
 
+            check_cancelled()
             mapping = build_replacement_map(found_items)
-            _check_cancelled(cancel_event)
             log_path.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        _check_cancelled(cancel_event)
+        check_cancelled()
         report(0.9, t["status_apply_pdf"])
         for page in doc:
-            _check_cancelled(cancel_event)
             for original in sorted(mapping.keys(), key=len, reverse=True):
                 placeholder = mapping[original]
                 for rect in page.search_for(original):
@@ -351,41 +350,37 @@ def anonymize_document(
             page.apply_redactions()
 
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.pdf")
-        _check_cancelled(cancel_event)
         doc.save(str(out_path), garbage=4, deflate=True)
 
         total_elapsed = format_duration(time.perf_counter() - start_total)
         ai_elapsed = format_duration(total_ai_seconds)
         report(1.0, t["status_done"].format(elapsed=total_elapsed, ai_time=ai_elapsed, filename=out_path.name))
-        return {
-            "out_path": out_path,
-            "log_path": log_path,
-            "elapsed_str": total_elapsed,
-            "ai_time_str": ai_elapsed,
-        }
+        return {"out_path": out_path, "log_path": log_path, "elapsed_str": total_elapsed, "ai_time_str": ai_elapsed}
 
     raise ValueError("Only .docx and .pdf files are supported.")
-
 
 def deanonymize_document(
     file_path: Path,
     json_path: Path,
     lang_code: str = "de",
+    cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[float, str], None]] = None,
-    cancel_event: Optional[Event] = None,
 ) -> dict:
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
     start_total = time.perf_counter()
+
+    def check_cancelled():
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelled()
 
     def report(progress: float, message: str):
         if progress_callback:
             progress_callback(progress, message)
 
-    _check_cancelled(cancel_event)
     if not json_path.exists():
         raise FileNotFoundError(f"JSON file not found: {json_path}")
 
-    _check_cancelled(cancel_event)
+    check_cancelled()
     report(0.2, t["status_loading_json"])
     raw_mapping: dict[str, str] = json.loads(json_path.read_text(encoding="utf-8"))
     reverse_mapping = {placeholder: original for original, placeholder in raw_mapping.items() if placeholder}
@@ -394,17 +389,15 @@ def deanonymize_document(
     clean_stem = file_path.stem.removesuffix("_anonymisiert")
 
     if suffix == ".docx":
-        _check_cancelled(cancel_event)
+        check_cancelled()
         report(0.5, t["status_restore_docx"])
         doc = docx.Document(str(file_path))
-        _check_cancelled(cancel_event)
         all_paragraphs = get_all_docx_paragraphs(doc)
         for p in all_paragraphs:
-            _check_cancelled(cancel_event)
             replace_in_paragraph(p, reverse_mapping)
 
+        check_cancelled()
         out_path = file_path.with_name(f"{clean_stem}_restored.docx")
-        _check_cancelled(cancel_event)
         doc.save(str(out_path))
 
         total_elapsed = format_duration(time.perf_counter() - start_total)
@@ -413,10 +406,9 @@ def deanonymize_document(
 
     elif suffix == ".pdf":
         doc = pymupdf.open(str(file_path))
-        _check_cancelled(cancel_event)
         total_pages = max(len(doc), 1)
         for idx, page in enumerate(doc, 1):
-            _check_cancelled(cancel_event)
+            check_cancelled()
             report(0.4 + 0.5 * (idx / total_pages), t["status_restore_pdf"].format(idx=idx, total=total_pages))
             for placeholder in sorted(reverse_mapping.keys(), key=len, reverse=True):
                 original = reverse_mapping[placeholder]
@@ -430,8 +422,8 @@ def deanonymize_document(
                     )
             page.apply_redactions()
 
+        check_cancelled()
         out_path = file_path.with_name(f"{clean_stem}_restored.pdf")
-        _check_cancelled(cancel_event)
         doc.save(str(out_path), garbage=4, deflate=True)
 
         total_elapsed = format_duration(time.perf_counter() - start_total)

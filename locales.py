@@ -60,6 +60,11 @@ TRANSLATIONS = {
         "btn_cancel": "Abbrechen",
         "status_cancelling": "Wird abgebrochen (warte auf aktuellen Schritt)...",
         "status_cancelled": "Vorgang abgebrochen.",
+        "adv_header": "Erweiterte KI-Parameter:",
+        "lbl_ctx": "Kontextlänge:",
+        "lbl_chunk": "Blockgröße (Zeichen):",
+        "lbl_temp": "Temperatur:",
+        "chk_think": "Thinking / Reasoning aktivieren (langsamer, gründlicher)",
         "categories": {
             "PERSON": {
                 "label": "Personennamen",
@@ -168,6 +173,11 @@ WICHTIGE REGELN:
         "btn_cancel": "Cancel",
         "status_cancelling": "Cancelling (waiting for current step)...",
         "status_cancelled": "Operation cancelled.",
+        "adv_header": "Advanced AI Parameters:",
+        "lbl_ctx": "Context Length:",
+        "lbl_chunk": "Chunk Size (Chars):",
+        "lbl_temp": "Temperature:",
+        "chk_think": "Enable Thinking / Reasoning (slower, deeper)",
         "categories": {
             "PERSON": {
                 "label": "Person Names",
@@ -276,6 +286,11 @@ IMPORTANT RULES:
         "btn_cancel": "Cancelar",
         "status_cancelling": "Cancelando (esperando paso actual)...",
         "status_cancelled": "Operación cancelada.",
+        "adv_header": "Parámetros avanzados de IA:",
+        "lbl_ctx": "Longitud de contexto:",
+        "lbl_chunk": "Tamaño de bloque:",
+        "lbl_temp": "Temperatura:",
+        "chk_think": "Activar Thinking / Reasoning (más lento)",
         "categories": {
             "PERSON": {
                 "label": "Nombres de personas",
@@ -384,6 +399,11 @@ REGLAS IMPORTANTES:
         "btn_cancel": "Annuler",
         "status_cancelling": "Annulation en cours (attente de l'étape actuelle)...",
         "status_cancelled": "Opération annulée.",
+        "adv_header": "Paramètres IA avancés :",
+        "lbl_ctx": "Longueur du contexte :",
+        "lbl_chunk": "Taille de bloc :",
+        "lbl_temp": "Température :",
+        "chk_think": "Activer Thinking / Reasoning (plus lent)",
         "categories": {
             "PERSON": {
                 "label": "Noms de personnes",

@@ -21,8 +21,9 @@ class AnonymizerApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.lang_code = detect_system_language()
-        self.geometry("690x750")
-        self.resizable(False, False)
+        self.geometry("760x900")
+        self.minsize(640, 560)
+        self.resizable(True, True)
         self.selected_file: Path | None = None
         self.selected_json: Path | None = None
         self.current_mode = "anon"  # "anon" oder "restore"
@@ -63,9 +64,12 @@ class AnonymizerApp(ctk.CTk):
         )
         self.mode_switch.pack(fill="x", padx=25, pady=(0, 8))
 
+        self.scroll_container = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.scroll_container.pack(fill="both", expand=True, padx=15, pady=(0, 4))
+
         # 1. Dateiauswahl-Frame
-        self.file_frame = ctk.CTkFrame(self)
-        self.file_frame.pack(fill="x", padx=25, pady=5)
+        self.file_frame = ctk.CTkFrame(self.scroll_container)
+        self.file_frame.pack(fill="x", padx=10, pady=5)
 
         row_doc = ctk.CTkFrame(self.file_frame, fg_color="transparent")
         row_doc.pack(fill="x", padx=12, pady=8)
@@ -85,8 +89,8 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_json.pack(side="left", fill="x", expand=True, padx=(12, 0))
 
         # 2. Kategorien & Bilder-Frame
-        self.cat_frame = ctk.CTkFrame(self)
-        self.cat_frame.pack(fill="x", padx=25, pady=5)
+        self.cat_frame = ctk.CTkFrame(self.scroll_container)
+        self.cat_frame.pack(fill="x", padx=10, pady=5)
 
         cat_header = ctk.CTkFrame(self.cat_frame, fg_color="transparent")
         cat_header.pack(fill="x", padx=12, pady=(10, 4))
@@ -128,8 +132,8 @@ class AnonymizerApp(ctk.CTk):
         self.chk_imgs.grid(row=next_idx // 2, column=next_idx % 2, padx=6, pady=4, sticky="w")
 
         # 3. KI-Plattform & Modell-Frame
-        self.ai_frame = ctk.CTkFrame(self)
-        self.ai_frame.pack(fill="x", padx=25, pady=5)
+        self.ai_frame = ctk.CTkFrame(self.scroll_container)
+        self.ai_frame.pack(fill="x", padx=10, pady=5)
         self.ai_frame.columnconfigure(1, weight=1)
 
         self.lbl_ai_header = ctk.CTkLabel(self.ai_frame, text="", font=ctk.CTkFont(weight="bold"))
@@ -168,8 +172,49 @@ class AnonymizerApp(ctk.CTk):
         self.chk_json = ctk.CTkCheckBox(self.ai_frame, text="", variable=self.var_apply_json)
         self.chk_json.grid(row=5, column=0, columnspan=3, padx=12, pady=(6, 12), sticky="w")
 
+        # 3b. Erweiterte KI-Parameter-Frame
+        self.adv_frame = ctk.CTkFrame(self.scroll_container)
+        self.adv_frame.pack(fill="x", padx=10, pady=5)
+        self.adv_frame.columnconfigure(1, weight=1)
+        self.adv_frame.columnconfigure(3, weight=1)
+
+        self.lbl_adv_header = ctk.CTkLabel(self.adv_frame, text="", font=ctk.CTkFont(weight="bold"))
+        self.lbl_adv_header.grid(row=0, column=0, columnspan=4, padx=12, pady=(8, 4), sticky="w")
+
+        # Kontextlänge (num_ctx)
+        self.lbl_ctx = ctk.CTkLabel(self.adv_frame, text="")
+        self.lbl_ctx.grid(row=1, column=0, padx=(12, 6), pady=4, sticky="w")
+        self.combo_ctx = ctk.CTkComboBox(
+            self.adv_frame, values=["2048", "4096", "8192", "16384", "32768"], width=110
+        )
+        self.combo_ctx.set("4096")
+        self.combo_ctx.grid(row=1, column=1, padx=(0, 12), pady=4, sticky="w")
+
+        # Blockgröße (Chunk Size)
+        self.lbl_chunk = ctk.CTkLabel(self.adv_frame, text="")
+        self.lbl_chunk.grid(row=1, column=2, padx=(6, 6), pady=4, sticky="w")
+        self.combo_chunk = ctk.CTkComboBox(
+            self.adv_frame, values=["2000", "3500", "5000", "8000"], width=110
+        )
+        self.combo_chunk.set("3500")
+        self.combo_chunk.grid(row=1, column=3, padx=(0, 12), pady=4, sticky="w")
+
+        # Temperatur
+        self.lbl_temp = ctk.CTkLabel(self.adv_frame, text="")
+        self.lbl_temp.grid(row=2, column=0, padx=(12, 6), pady=(4, 10), sticky="w")
+        self.combo_temp = ctk.CTkComboBox(
+            self.adv_frame, values=["0.0", "0.1", "0.2", "0.4"], width=110
+        )
+        self.combo_temp.set("0.0")
+        self.combo_temp.grid(row=2, column=1, padx=(0, 12), pady=(4, 10), sticky="w")
+
+        # Thinking / Reasoning Checkbox
+        self.var_thinking = ctk.BooleanVar(value=False)
+        self.chk_think = ctk.CTkCheckBox(self.adv_frame, text="", variable=self.var_thinking)
+        self.chk_think.grid(row=2, column=2, columnspan=2, padx=(6, 12), pady=(4, 10), sticky="w")
+
         # 4. Hinweis-Box für De-Anonymisierung
-        self.restore_info_frame = ctk.CTkFrame(self)
+        self.restore_info_frame = ctk.CTkFrame(self.scroll_container)
         self.lbl_restore_title = ctk.CTkLabel(self.restore_info_frame, text="", font=ctk.CTkFont(weight="bold"))
         self.lbl_restore_title.pack(anchor="w", padx=12, pady=(10, 2))
         self.lbl_restore_text = ctk.CTkLabel(self.restore_info_frame, text="", justify="left", text_color="gray")
@@ -245,6 +290,12 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_key.configure(text=tr["lbl_key"])
         self.chk_json.configure(text=tr["chk_json"])
 
+        self.lbl_adv_header.configure(text=tr["adv_header"])
+        self.lbl_ctx.configure(text=tr["lbl_ctx"])
+        self.lbl_chunk.configure(text=tr["lbl_chunk"])
+        self.lbl_temp.configure(text=tr["lbl_temp"])
+        self.chk_think.configure(text=tr["chk_think"])
+
         self.lbl_restore_title.configure(text=tr["restore_title"])
         self.lbl_restore_text.configure(text=tr["restore_text"])
 
@@ -261,14 +312,16 @@ class AnonymizerApp(ctk.CTk):
         if self.current_mode == "anon":
             self.row_json.pack_forget()
             self.restore_info_frame.pack_forget()
-            self.cat_frame.pack(fill="x", padx=25, pady=5)
-            self.ai_frame.pack(fill="x", padx=25, pady=5)
+            self.cat_frame.pack(fill="x", padx=10, pady=5)
+            self.ai_frame.pack(fill="x", padx=10, pady=5)
+            self.adv_frame.pack(fill="x", padx=10, pady=5)
             self.btn_start.configure(text=tr["btn_start_anon"])
         else:
             self.cat_frame.pack_forget()
             self.ai_frame.pack_forget()
+            self.adv_frame.pack_forget()
             self.row_json.pack(fill="x", padx=12, pady=(0, 8))
-            self.restore_info_frame.pack(fill="x", padx=25, pady=5)
+            self.restore_info_frame.pack(fill="x", padx=10, pady=5)
             self.btn_start.configure(text=tr["btn_start_restore"])
 
         self._update_start_button_state()
@@ -351,6 +404,8 @@ class AnonymizerApp(ctk.CTk):
             self._update_start_button_state()
 
     def update_progress(self, value: float, text: str):
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return
         self.after(0, lambda: self.progress.set(value))
         self.after(0, lambda: self.lbl_status.configure(text=text))
 
@@ -403,6 +458,10 @@ class AnonymizerApp(ctk.CTk):
                 lang_code=self.lang_code,
                 progress_callback=self.update_progress,
                 cancel_event=cancel_event,
+                num_ctx=int(self.combo_ctx.get() or 4096),
+                enable_thinking=self.var_thinking.get(),
+                temperature=float(self.combo_temp.get() or 0.0),
+                chunk_size=int(self.combo_chunk.get() or 3500),
             )
             msg = tr["dlg_done_anon"].format(
                 filename=res["out_path"].name,
