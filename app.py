@@ -1,3 +1,4 @@
+import json
 import os
 import threading
 from pathlib import Path
@@ -6,7 +7,8 @@ import customtkinter as ctk
 from anonymizer import (
     PROVIDERS,
     OperationCancelled,
-    anonymize_document,
+    analyze_document,
+    apply_anonymization,
     deanonymize_document,
     fetch_available_models,
 )
@@ -21,17 +23,19 @@ class AnonymizerApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.lang_code = detect_system_language()
-        self.geometry("760x900")
-        self.minsize(640, 560)
+        self.geometry("1160x820")
+        self.minsize(920, 620)
         self.resizable(True, True)
+
         self.selected_file: Path | None = None
         self.selected_json: Path | None = None
         self.current_mode = "anon"  # "anon" oder "restore"
         self.cancel_event: threading.Event | None = None
+        self.table_rows: list[tuple[ctk.CTkFrame, ctk.CTkEntry, ctk.CTkEntry]] = []
 
         # Top-Leiste mit Sprachauswahl
         top_bar = ctk.CTkFrame(self, fg_color="transparent")
-        top_bar.pack(fill="x", padx=25, pady=(12, 0))
+        top_bar.pack(fill="x", padx=25, pady=(10, 0))
 
         self.combo_lang = ctk.CTkComboBox(
             top_bar,
@@ -50,10 +54,10 @@ class AnonymizerApp(ctk.CTk):
 
         # Header
         self.header = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=20, weight="bold"))
-        self.header.pack(pady=(4, 2))
+        self.header.pack(pady=(2, 2))
 
         self.sub = ctk.CTkLabel(self, text="", text_color="gray")
-        self.sub.pack(pady=(0, 10))
+        self.sub.pack(pady=(0, 8))
 
         # Modus-Umschalter
         self.mode_switch = ctk.CTkSegmentedButton(
@@ -64,33 +68,41 @@ class AnonymizerApp(ctk.CTk):
         )
         self.mode_switch.pack(fill="x", padx=25, pady=(0, 8))
 
-        self.scroll_container = ctk.CTkScrollableFrame(self, fg_color="transparent")
-        self.scroll_container.pack(fill="both", expand=True, padx=15, pady=(0, 4))
+        # Hauptbereich: 2 Spalten (Links = Einstellungen, Rechts = Editierbare JSON-Tabelle)
+        self.main_split = ctk.CTkFrame(self, fg_color="transparent")
+        self.main_split.pack(fill="both", expand=True, padx=20, pady=(0, 4))
+        self.main_split.columnconfigure(0, weight=5)
+        self.main_split.columnconfigure(1, weight=6)
+        self.main_split.rowconfigure(0, weight=1)
+
+        # --- LINKE SPALTE (Scrollbar) ---
+        self.left_scroll = ctk.CTkScrollableFrame(self.main_split, fg_color="transparent")
+        self.left_scroll.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
 
         # 1. Dateiauswahl-Frame
-        self.file_frame = ctk.CTkFrame(self.scroll_container)
-        self.file_frame.pack(fill="x", padx=10, pady=5)
+        self.file_frame = ctk.CTkFrame(self.left_scroll)
+        self.file_frame.pack(fill="x", padx=4, pady=5)
 
         row_doc = ctk.CTkFrame(self.file_frame, fg_color="transparent")
         row_doc.pack(fill="x", padx=12, pady=8)
 
-        self.btn_browse = ctk.CTkButton(row_doc, text="", command=self.select_file, width=170)
+        self.btn_browse = ctk.CTkButton(row_doc, text="", command=self.select_file, width=165)
         self.btn_browse.pack(side="left")
 
         self.lbl_file = ctk.CTkLabel(row_doc, text="", anchor="w")
-        self.lbl_file.pack(side="left", fill="x", expand=True, padx=(12, 0))
+        self.lbl_file.pack(side="left", fill="x", expand=True, padx=(10, 0))
 
         # JSON-Auswahlzeile (nur im Wiederherstellen-Modus sichtbar)
         self.row_json = ctk.CTkFrame(self.file_frame, fg_color="transparent")
-        self.btn_browse_json = ctk.CTkButton(self.row_json, text="", command=self.select_json, width=170)
+        self.btn_browse_json = ctk.CTkButton(self.row_json, text="", command=self.select_json, width=165)
         self.btn_browse_json.pack(side="left")
 
         self.lbl_json = ctk.CTkLabel(self.row_json, text="", anchor="w")
-        self.lbl_json.pack(side="left", fill="x", expand=True, padx=(12, 0))
+        self.lbl_json.pack(side="left", fill="x", expand=True, padx=(10, 0))
 
         # 2. Kategorien & Bilder-Frame
-        self.cat_frame = ctk.CTkFrame(self.scroll_container)
-        self.cat_frame.pack(fill="x", padx=10, pady=5)
+        self.cat_frame = ctk.CTkFrame(self.left_scroll)
+        self.cat_frame.pack(fill="x", padx=4, pady=5)
 
         cat_header = ctk.CTkFrame(self.cat_frame, fg_color="transparent")
         cat_header.pack(fill="x", padx=12, pady=(10, 4))
@@ -99,13 +111,13 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_cat_header.pack(side="left")
 
         self.btn_none = ctk.CTkButton(
-            cat_header, text="", width=65, height=24, fg_color="gray",
+            cat_header, text="", width=60, height=24, fg_color="gray",
             command=lambda: self._toggle_all_categories(False)
         )
         self.btn_none.pack(side="right", padx=(6, 0))
 
         self.btn_all = ctk.CTkButton(
-            cat_header, text="", width=65, height=24,
+            cat_header, text="", width=60, height=24,
             command=lambda: self._toggle_all_categories(True)
         )
         self.btn_all.pack(side="right")
@@ -123,17 +135,17 @@ class AnonymizerApp(ctk.CTk):
             var = ctk.BooleanVar(value=True)
             self.category_vars[key] = var
             chk = ctk.CTkCheckBox(grid_frame, text="", variable=var)
-            chk.grid(row=idx // 2, column=idx % 2, padx=6, pady=4, sticky="w")
+            chk.grid(row=idx // 2, column=idx % 2, padx=4, pady=4, sticky="w")
             self.category_checks[key] = chk
 
         next_idx = len(cat_keys)
         self.var_remove_imgs = ctk.BooleanVar(value=True)
         self.chk_imgs = ctk.CTkCheckBox(grid_frame, text="", variable=self.var_remove_imgs)
-        self.chk_imgs.grid(row=next_idx // 2, column=next_idx % 2, padx=6, pady=4, sticky="w")
+        self.chk_imgs.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
 
         # 3. KI-Plattform & Modell-Frame
-        self.ai_frame = ctk.CTkFrame(self.scroll_container)
-        self.ai_frame.pack(fill="x", padx=10, pady=5)
+        self.ai_frame = ctk.CTkFrame(self.left_scroll)
+        self.ai_frame.pack(fill="x", padx=4, pady=5)
         self.ai_frame.columnconfigure(1, weight=1)
 
         self.lbl_ai_header = ctk.CTkLabel(self.ai_frame, text="", font=ctk.CTkFont(weight="bold"))
@@ -146,97 +158,144 @@ class AnonymizerApp(ctk.CTk):
             values=list(PROVIDERS.keys()),
             command=self.on_provider_change,
             state="readonly",
-            width=260,
         )
         self.combo_provider.set("Ollama (Lokal)")
         self.combo_provider.grid(row=1, column=1, columnspan=2, padx=(0, 12), pady=5, sticky="ew")
 
         self.lbl_model = ctk.CTkLabel(self.ai_frame, text="")
         self.lbl_model.grid(row=2, column=0, padx=12, pady=5, sticky="w")
-        self.combo_model = ctk.CTkComboBox(self.ai_frame, values=["..."], width=260)
+        self.combo_model = ctk.CTkComboBox(self.ai_frame, values=["..."])
         self.combo_model.grid(row=2, column=1, padx=(0, 6), pady=5, sticky="ew")
 
         self.btn_refresh = ctk.CTkButton(self.ai_frame, text="↻", width=36, command=self.refresh_models)
         self.btn_refresh.grid(row=2, column=2, padx=(0, 12), pady=5)
 
         self.lbl_url = ctk.CTkLabel(self.ai_frame, text="")
-        self.lbl_url.grid(row=3, column=0, padx=12, pady=5, sticky="w")
+        self.lbl_url.grid(row=3, column=0, padx=12, pady=(5, 10), sticky="w")
         self.entry_url = ctk.CTkEntry(self.ai_frame)
         self.entry_url.insert(0, PROVIDERS["Ollama (Lokal)"]["default_url"])
-        self.entry_url.grid(row=3, column=1, columnspan=2, padx=(0, 12), pady=5, sticky="ew")
+        self.entry_url.grid(row=3, column=1, columnspan=2, padx=(0, 12), pady=(5, 10), sticky="ew")
 
         self.lbl_key = ctk.CTkLabel(self.ai_frame, text="")
         self.entry_key = ctk.CTkEntry(self.ai_frame, show="*", placeholder_text="sk-...")
 
-        self.var_apply_json = ctk.BooleanVar(value=False)
-        self.chk_json = ctk.CTkCheckBox(self.ai_frame, text="", variable=self.var_apply_json)
-        self.chk_json.grid(row=5, column=0, columnspan=3, padx=12, pady=(6, 12), sticky="w")
-
         # 3b. Erweiterte KI-Parameter-Frame
-        self.adv_frame = ctk.CTkFrame(self.scroll_container)
-        self.adv_frame.pack(fill="x", padx=10, pady=5)
+        self.adv_frame = ctk.CTkFrame(self.left_scroll)
+        self.adv_frame.pack(fill="x", padx=4, pady=5)
         self.adv_frame.columnconfigure(1, weight=1)
         self.adv_frame.columnconfigure(3, weight=1)
 
         self.lbl_adv_header = ctk.CTkLabel(self.adv_frame, text="", font=ctk.CTkFont(weight="bold"))
         self.lbl_adv_header.grid(row=0, column=0, columnspan=4, padx=12, pady=(8, 4), sticky="w")
 
-        # Kontextlänge (num_ctx)
         self.lbl_ctx = ctk.CTkLabel(self.adv_frame, text="")
-        self.lbl_ctx.grid(row=1, column=0, padx=(12, 6), pady=4, sticky="w")
+        self.lbl_ctx.grid(row=1, column=0, padx=(12, 4), pady=4, sticky="w")
         self.combo_ctx = ctk.CTkComboBox(
-            self.adv_frame, values=["2048", "4096", "8192", "16384", "32768"], width=110
+            self.adv_frame, values=["2048", "4096", "8192", "16384", "32768"], width=95
         )
         self.combo_ctx.set("4096")
-        self.combo_ctx.grid(row=1, column=1, padx=(0, 12), pady=4, sticky="w")
+        self.combo_ctx.grid(row=1, column=1, padx=(0, 8), pady=4, sticky="w")
 
-        # Blockgröße (Chunk Size)
         self.lbl_chunk = ctk.CTkLabel(self.adv_frame, text="")
-        self.lbl_chunk.grid(row=1, column=2, padx=(6, 6), pady=4, sticky="w")
+        self.lbl_chunk.grid(row=1, column=2, padx=(4, 4), pady=4, sticky="w")
         self.combo_chunk = ctk.CTkComboBox(
-            self.adv_frame, values=["2000", "3500", "5000", "8000"], width=110
+            self.adv_frame, values=["2000", "3500", "5000", "8000"], width=95
         )
         self.combo_chunk.set("3500")
         self.combo_chunk.grid(row=1, column=3, padx=(0, 12), pady=4, sticky="w")
 
-        # Temperatur
         self.lbl_temp = ctk.CTkLabel(self.adv_frame, text="")
-        self.lbl_temp.grid(row=2, column=0, padx=(12, 6), pady=(4, 10), sticky="w")
+        self.lbl_temp.grid(row=2, column=0, padx=(12, 4), pady=(4, 10), sticky="w")
         self.combo_temp = ctk.CTkComboBox(
-            self.adv_frame, values=["0.0", "0.1", "0.2", "0.4"], width=110
+            self.adv_frame, values=["0.0", "0.1", "0.2", "0.4"], width=95
         )
         self.combo_temp.set("0.0")
-        self.combo_temp.grid(row=2, column=1, padx=(0, 12), pady=(4, 10), sticky="w")
+        self.combo_temp.grid(row=2, column=1, padx=(0, 8), pady=(4, 10), sticky="w")
 
-        # Thinking / Reasoning Checkbox
         self.var_thinking = ctk.BooleanVar(value=False)
         self.chk_think = ctk.CTkCheckBox(self.adv_frame, text="", variable=self.var_thinking)
-        self.chk_think.grid(row=2, column=2, columnspan=2, padx=(6, 12), pady=(4, 10), sticky="w")
+        self.chk_think.grid(row=2, column=2, columnspan=2, padx=(4, 12), pady=(4, 10), sticky="w")
 
         # 4. Hinweis-Box für De-Anonymisierung
-        self.restore_info_frame = ctk.CTkFrame(self.scroll_container)
+        self.restore_info_frame = ctk.CTkFrame(self.left_scroll)
         self.lbl_restore_title = ctk.CTkLabel(self.restore_info_frame, text="", font=ctk.CTkFont(weight="bold"))
         self.lbl_restore_title.pack(anchor="w", padx=12, pady=(10, 2))
         self.lbl_restore_text = ctk.CTkLabel(self.restore_info_frame, text="", justify="left", text_color="gray")
         self.lbl_restore_text.pack(anchor="w", padx=12, pady=(0, 10))
 
-        # Bottom-Leiste
+        # --- RECHTE SPALTE: EDITIERBARE JSON-TABELLE ---
+        self.right_panel = ctk.CTkFrame(self.main_split)
+        self.right_panel.grid(row=0, column=1, sticky="nsew", padx=(6, 0), pady=5)
+        self.right_panel.columnconfigure(0, weight=1)
+        self.right_panel.rowconfigure(2, weight=1)
+
+        tbl_top = ctk.CTkFrame(self.right_panel, fg_color="transparent")
+        tbl_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+
+        self.lbl_tbl_header = ctk.CTkLabel(tbl_top, text="", font=ctk.CTkFont(weight="bold"))
+        self.lbl_tbl_header.pack(side="left")
+
+        self.btn_add_row = ctk.CTkButton(
+            tbl_top, text="", width=125, height=26, command=lambda: self.add_table_row("", "")
+        )
+        self.btn_add_row.pack(side="right")
+
+        self.btn_load_json_tbl = ctk.CTkButton(
+            tbl_top, text="", width=100, height=26, fg_color="gray35", hover_color="gray25",
+            command=self.load_json_into_table
+        )
+        self.btn_load_json_tbl.pack(side="right", padx=(0, 6))
+
+        # Spaltenköpfe
+        col_head = ctk.CTkFrame(self.right_panel, fg_color="transparent")
+        col_head.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 2))
+        col_head.columnconfigure(0, weight=3)
+        col_head.columnconfigure(1, weight=2)
+
+        self.lbl_col_orig = ctk.CTkLabel(col_head, text="", font=ctk.CTkFont(size=12, weight="bold"), text_color="gray")
+        self.lbl_col_orig.grid(row=0, column=0, sticky="w", padx=(2, 4))
+
+        self.lbl_col_repl = ctk.CTkLabel(col_head, text="", font=ctk.CTkFont(size=12, weight="bold"), text_color="gray")
+        self.lbl_col_repl.grid(row=0, column=1, sticky="w", padx=(4, 28))
+
+        # Scrollbarer Tabellenkörper
+        self.table_scroll = ctk.CTkScrollableFrame(self.right_panel)
+        self.table_scroll.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 8))
+        self.table_scroll.columnconfigure(0, weight=1)
+
+        self.lbl_tbl_empty = ctk.CTkLabel(self.table_scroll, text="", text_color="gray", justify="center")
+        self.lbl_tbl_empty.pack(pady=40)
+
+        # Schritt 2 Button direkt unter der Tabelle
+        self.btn_apply = ctk.CTkButton(
+            self.right_panel,
+            text="",
+            command=self.start_apply_mapping,
+            height=40,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            fg_color="#15803D",
+            hover_color="#166534",
+            state="disabled",
+        )
+        self.btn_apply.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 12))
+
+        # --- BOTTOM-LEISTE (Schritt 1 Start + Abbrechen + Fortschritt) ---
         self.bottom_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.bottom_frame.pack(side="bottom", fill="x", padx=25, pady=(6, 14))
+        self.bottom_frame.pack(side="bottom", fill="x", padx=25, pady=(4, 12))
 
         self.action_frame = ctk.CTkFrame(self.bottom_frame, fg_color="transparent")
-        self.action_frame.pack(fill="x", pady=(4, 8))
+        self.action_frame.pack(fill="x", pady=(2, 6))
         self.action_frame.columnconfigure(0, weight=1)
 
         self.btn_start = ctk.CTkButton(
             self.action_frame, text="", command=self.start_processing,
-            height=42, font=ctk.CTkFont(size=15, weight="bold"), state="disabled"
+            height=40, font=ctk.CTkFont(size=14, weight="bold"), state="disabled"
         )
         self.btn_start.grid(row=0, column=0, sticky="ew", padx=(0, 4))
 
         self.btn_cancel = ctk.CTkButton(
             self.action_frame, text="", command=self.cancel_processing,
-            height=42, state="disabled"
+            height=40, width=130, fg_color="#B91C1C", hover_color="#991B1B", state="disabled"
         )
         self.btn_cancel.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
@@ -250,6 +309,111 @@ class AnonymizerApp(ctk.CTk):
         self.apply_language()
         self.refresh_models()
 
+    # --- TABELLEN-HILFSMETHODEN ---
+    def load_json_into_table(self):
+        tr = self.t()
+        path = filedialog.askopenfilename(
+            title=tr["btn_load_json"],
+            filetypes=[("JSON", "*.json")]
+        )
+        if not path:
+            return
+        chosen = Path(path)
+        try:
+            loaded_map = json.loads(chosen.read_text(encoding="utf-8"))
+            if not isinstance(loaded_map, dict):
+                raise ValueError("JSON root must be an object (key -> placeholder).")
+            self.selected_json = chosen
+            self.lbl_json.configure(text=chosen.name)
+            self.populate_table(loaded_map, analyzed=True)
+            self.lbl_status.configure(
+                text=tr["status_json_loaded"].format(filename=chosen.name, count=len(loaded_map)),
+                text_color="gray",
+            )
+            self._update_start_button_state()
+        except Exception as e:
+            messagebox.showerror(tr["dlg_err_title"], tr["dlg_err_msg"].format(err=str(e)))
+
+    def clear_table(self):
+        for row_frame, _, _ in self.table_rows:
+            row_frame.destroy()
+        self.table_rows.clear()
+        self.lbl_tbl_empty.configure(text=self.t()["tbl_empty"])
+        self.lbl_tbl_empty.pack(pady=40)
+        self._update_apply_button_state()
+
+    def populate_table(self, mapping: dict[str, str], analyzed: bool = False):
+        for row_frame, _, _ in self.table_rows:
+            row_frame.destroy()
+        self.table_rows.clear()
+
+        if not mapping:
+            empty_text = self.t()["tbl_no_matches"] if analyzed else self.t()["tbl_empty"]
+            self.lbl_tbl_empty.configure(text=empty_text)
+            self.lbl_tbl_empty.pack(pady=40)
+        else:
+            self.lbl_tbl_empty.pack_forget()
+            for orig, repl in mapping.items():
+                self.add_table_row(orig, repl, update_state=False)
+
+        self.table_scroll.update_idletasks()
+        try:
+            self.table_scroll._parent_canvas.configure(
+                scrollregion=self.table_scroll._parent_canvas.bbox("all")
+            )
+            self.table_scroll._parent_canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+        self._update_apply_button_state()
+
+    def add_table_row(self, orig: str = "", repl: str = "", update_state: bool = True):
+        if self.lbl_tbl_empty.winfo_ismapped():
+            self.lbl_tbl_empty.pack_forget()
+
+        row_frame = ctk.CTkFrame(self.table_scroll, fg_color="transparent")
+        row_frame.pack(fill="x", pady=2)
+        row_frame.columnconfigure(0, weight=3)
+        row_frame.columnconfigure(1, weight=2)
+
+        entry_orig = ctk.CTkEntry(row_frame)
+        entry_orig.insert(0, orig)
+        entry_orig.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        entry_repl = ctk.CTkEntry(row_frame)
+        entry_repl.insert(0, repl)
+        entry_repl.grid(row=0, column=1, sticky="ew", padx=(0, 4))
+
+        btn_del = ctk.CTkButton(
+            row_frame, text="✕", width=28, height=28,
+            fg_color="gray30", hover_color="#B91C1C",
+            command=lambda rf=row_frame: self.remove_table_row(rf),
+        )
+        btn_del.grid(row=0, column=2)
+
+        self.table_rows.append((row_frame, entry_orig, entry_repl))
+        if update_state:
+            self._update_apply_button_state()
+
+    def remove_table_row(self, row_frame: ctk.CTkFrame):
+        for idx, (rf, eo, er) in enumerate(self.table_rows):
+            if rf == row_frame:
+                rf.destroy()
+                self.table_rows.pop(idx)
+                break
+        if not self.table_rows:
+            self.lbl_tbl_empty.pack(pady=40)
+        self._update_apply_button_state()
+
+    def collect_table_mapping(self) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        for _, entry_orig, entry_repl in self.table_rows:
+            orig = entry_orig.get().strip()
+            repl = entry_repl.get().strip()
+            if orig and repl:
+                mapping[orig] = repl
+        return mapping
+
+    # --- SPRACHE & MODUS ---
     def t(self) -> dict:
         return TRANSLATIONS.get(self.lang_code, TRANSLATIONS["de"])
 
@@ -288,7 +452,6 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_model.configure(text=tr["lbl_model"])
         self.lbl_url.configure(text=tr["lbl_url"])
         self.lbl_key.configure(text=tr["lbl_key"])
-        self.chk_json.configure(text=tr["chk_json"])
 
         self.lbl_adv_header.configure(text=tr["adv_header"])
         self.lbl_ctx.configure(text=tr["lbl_ctx"])
@@ -296,12 +459,20 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_temp.configure(text=tr["lbl_temp"])
         self.chk_think.configure(text=tr["chk_think"])
 
+        self.lbl_tbl_header.configure(text=tr["tbl_header"])
+        self.btn_add_row.configure(text=tr["btn_add_row"])
+        self.lbl_col_orig.configure(text=tr["tbl_col_orig"])
+        self.lbl_col_repl.configure(text=tr["tbl_col_repl"])
+        self.lbl_tbl_empty.configure(text=tr["tbl_empty"])
+        self.btn_apply.configure(text=tr["btn_apply"])
+
         self.lbl_restore_title.configure(text=tr["restore_title"])
         self.lbl_restore_text.configure(text=tr["restore_text"])
 
-        self.btn_start.configure(text=tr["btn_start_anon"] if self.current_mode == "anon" else tr["btn_start_restore"])
+        self.btn_start.configure(text=tr["btn_analyze"] if self.current_mode == "anon" else tr["btn_start_restore"])
         self.btn_cancel.configure(text=tr["btn_cancel"])
         self.lbl_status.configure(text=tr["status_ready"] if self.selected_file is None else tr["status_ready_start"])
+        self.btn_load_json_tbl.configure(text=tr["btn_load_json"])
 
     def on_mode_change(self, selected_label: str):
         tr = self.t()
@@ -312,19 +483,24 @@ class AnonymizerApp(ctk.CTk):
         if self.current_mode == "anon":
             self.row_json.pack_forget()
             self.restore_info_frame.pack_forget()
-            self.cat_frame.pack(fill="x", padx=10, pady=5)
-            self.ai_frame.pack(fill="x", padx=10, pady=5)
-            self.adv_frame.pack(fill="x", padx=10, pady=5)
-            self.btn_start.configure(text=tr["btn_start_anon"])
+            self.cat_frame.pack(fill="x", padx=4, pady=5)
+            self.ai_frame.pack(fill="x", padx=4, pady=5)
+            self.adv_frame.pack(fill="x", padx=4, pady=5)
+            self.right_panel.grid(row=0, column=1, sticky="nsew", padx=(6, 0), pady=5)
+            self.main_split.columnconfigure(1, weight=6)
+            self.btn_start.configure(text=tr["btn_analyze"])
         else:
             self.cat_frame.pack_forget()
             self.ai_frame.pack_forget()
             self.adv_frame.pack_forget()
+            self.right_panel.grid_forget()
+            self.main_split.columnconfigure(1, weight=0)
             self.row_json.pack(fill="x", padx=12, pady=(0, 8))
-            self.restore_info_frame.pack(fill="x", padx=10, pady=5)
+            self.restore_info_frame.pack(fill="x", padx=4, pady=5)
             self.btn_start.configure(text=tr["btn_start_restore"])
 
         self._update_start_button_state()
+        self._update_apply_button_state()
 
     def _update_start_button_state(self):
         if self.current_mode == "anon":
@@ -332,6 +508,14 @@ class AnonymizerApp(ctk.CTk):
         else:
             ready = self.selected_file is not None and self.selected_json is not None
         self.btn_start.configure(state="normal" if ready else "disabled")
+
+    def _update_apply_button_state(self):
+        ready = (
+            self.current_mode == "anon"
+            and self.selected_file is not None
+            and (len(self.table_rows) > 0 or self.var_remove_imgs.get())
+        )
+        self.btn_apply.configure(state="normal" if ready else "disabled")
 
     def _toggle_all_categories(self, state: bool):
         for var in self.category_vars.values():
@@ -344,8 +528,8 @@ class AnonymizerApp(ctk.CTk):
         self.entry_url.insert(0, cfg["default_url"])
 
         if cfg["requires_key"]:
-            self.lbl_key.grid(row=4, column=0, padx=12, pady=5, sticky="w")
-            self.entry_key.grid(row=4, column=1, columnspan=2, padx=(0, 12), pady=5, sticky="ew")
+            self.lbl_key.grid(row=4, column=0, padx=12, pady=(5, 10), sticky="w")
+            self.entry_key.grid(row=4, column=1, columnspan=2, padx=(0, 12), pady=(5, 10), sticky="ew")
         else:
             self.lbl_key.grid_forget()
             self.entry_key.grid_forget()
@@ -389,8 +573,18 @@ class AnonymizerApp(ctk.CTk):
             if auto_json.exists():
                 self.selected_json = auto_json
                 self.lbl_json.configure(text=auto_json.name)
+                try:
+                    existing_map = json.loads(auto_json.read_text(encoding="utf-8"))
+                    self.populate_table(existing_map, analyzed=True)
+                except Exception:
+                    self.clear_table()
+            else:
+                self.selected_json = None
+                self.lbl_json.configure(text=tr["no_json"])
+                self.clear_table()
 
             self._update_start_button_state()
+            self._update_apply_button_state()
 
     def select_json(self):
         path = filedialog.askopenfilename(
@@ -409,6 +603,7 @@ class AnonymizerApp(ctk.CTk):
         self.after(0, lambda: self.progress.set(value))
         self.after(0, lambda: self.lbl_status.configure(text=text))
 
+    # --- SCHRITT 1: KI-ANALYSE STARTEN ---
     def start_processing(self):
         if not self.selected_file:
             return
@@ -416,14 +611,14 @@ class AnonymizerApp(ctk.CTk):
 
         if self.current_mode == "anon":
             selected_cats = [k for k, var in self.category_vars.items() if var.get()]
-            if not selected_cats and not self.var_remove_imgs.get() and not self.var_apply_json.get():
+            if not selected_cats:
                 messagebox.showwarning(tr["dlg_no_sel_title"], tr["dlg_no_sel_msg"])
                 return
             cancel_event = threading.Event()
             self.cancel_event = cancel_event
             self._set_buttons_busy(True)
             threading.Thread(
-                target=self._run_anonymize, args=(selected_cats, cancel_event), daemon=True
+                target=self._run_analysis, args=(selected_cats, cancel_event), daemon=True
             ).start()
         else:
             if not self.selected_json:
@@ -434,6 +629,18 @@ class AnonymizerApp(ctk.CTk):
             self._set_buttons_busy(True)
             threading.Thread(target=self._run_deanonymize, args=(cancel_event,), daemon=True).start()
 
+    # --- SCHRITT 2: TABELLE AUF DOKUMENT ANWENDEN ---
+    def start_apply_mapping(self):
+        if not self.selected_file:
+            return
+        mapping = self.collect_table_mapping()
+        cancel_event = threading.Event()
+        self.cancel_event = cancel_event
+        self._set_buttons_busy(True)
+        threading.Thread(
+            target=self._run_apply, args=(mapping, cancel_event), daemon=True
+        ).start()
+
     def cancel_processing(self):
         if self.cancel_event is None:
             return
@@ -441,20 +648,18 @@ class AnonymizerApp(ctk.CTk):
         self.btn_cancel.configure(state="disabled")
         self.lbl_status.configure(text=self.t()["status_cancelling"])
 
-    def _run_anonymize(self, selected_cats: list[str], cancel_event: threading.Event):
+    def _run_analysis(self, selected_cats: list[str], cancel_event: threading.Event):
         if self.selected_file is None:
             return
         tr = self.t()
         try:
-            res = anonymize_document(
+            res = analyze_document(
                 file_path=self.selected_file,
                 provider=self.combo_provider.get(),
                 base_url=self.entry_url.get().strip(),
                 model_name=self.combo_model.get().strip(),
                 api_key=self.entry_key.get().strip(),
                 enabled_categories=selected_cats,
-                remove_images=self.var_remove_imgs.get(),
-                apply_existing_json=self.var_apply_json.get(),
                 lang_code=self.lang_code,
                 progress_callback=self.update_progress,
                 cancel_event=cancel_event,
@@ -462,6 +667,54 @@ class AnonymizerApp(ctk.CTk):
                 enable_thinking=self.var_thinking.get(),
                 temperature=float(self.combo_temp.get() or 0.0),
                 chunk_size=int(self.combo_chunk.get() or 3500),
+            )
+            log_path: Path = res["log_path"]
+            mapping: dict[str, str] = res.get("mapping", {})
+            self.selected_json = log_path
+            self.after(0, lambda lp=log_path, mp=mapping: self._on_analysis_done(lp, mp))
+        except OperationCancelled:
+            self.after(0, self._on_cancelled)
+        except Exception as e:
+            err_msg = str(e)
+            self.after(0, lambda: messagebox.showerror(tr["dlg_err_title"], tr["dlg_err_msg"].format(err=err_msg)))
+            self.after(0, lambda: self._set_buttons_busy(False))
+
+    def _on_analysis_done(self, log_path: Path, fallback_mapping: dict[str, str]):
+        # Direkt aus der frisch geschriebenen JSON laden (identisch zum Datei-Öffnen-Pfad)
+        mapping = fallback_mapping
+        if log_path and log_path.exists():
+            try:
+                mapping = json.loads(log_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+
+        self.lbl_json.configure(text=log_path.name)
+        self.populate_table(mapping, analyzed=True)
+
+        # Erzwingt sofortiges Neuzeichnen der Scroll-Fläche im CTkScrollableFrame
+        self.table_scroll.update_idletasks()
+        try:
+            self.table_scroll._parent_canvas.configure(
+                scrollregion=self.table_scroll._parent_canvas.bbox("all")
+            )
+            self.table_scroll._parent_canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+
+        self._set_buttons_busy(False)
+
+    def _run_apply(self, mapping: dict[str, str], cancel_event: threading.Event):
+        if self.selected_file is None:
+            return
+        tr = self.t()
+        try:
+            res = apply_anonymization(
+                file_path=self.selected_file,
+                mapping=mapping,
+                remove_images=self.var_remove_imgs.get(),
+                lang_code=self.lang_code,
+                cancel_event=cancel_event,
+                progress_callback=self.update_progress,
             )
             msg = tr["dlg_done_anon"].format(
                 filename=res["out_path"].name,
@@ -523,15 +776,19 @@ class AnonymizerApp(ctk.CTk):
         state = "disabled" if busy else "normal"
         self.btn_browse.configure(state=state)
         self.btn_browse_json.configure(state=state)
+        self.btn_add_row.configure(state=state)
         self.mode_switch.configure(state=state)
         self.combo_lang.configure(state="disabled" if busy else "readonly")
+        self.btn_load_json_tbl.configure(state=state)
         if busy:
             self.btn_start.configure(state="disabled")
+            self.btn_apply.configure(state="disabled")
             self.btn_cancel.configure(state="normal")
         else:
             self.cancel_event = None
             self.btn_cancel.configure(state="disabled")
             self._update_start_button_state()
+            self._update_apply_button_state()
 
 
 if __name__ == "__main__":

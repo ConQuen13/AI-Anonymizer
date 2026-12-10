@@ -28,7 +28,15 @@ TRANSLATIONS = {
         "lbl_model": "Modell:",
         "lbl_url": "Server-URL:",
         "lbl_key": "API-Key:",
-        "chk_json": "Nur vorhandene *_ersetzungen.json anwenden (ohne KI-Lauf)",
+        "btn_analyze": "1. KI-Analyse starten",
+        "btn_apply": "2. Tabelle auf Dokument anwenden",
+        "btn_add_row": "+ Zeile hinzufügen",
+        "tbl_header": "Gefundene Ersetzungen (prüfen & bearbeiten):",
+        "tbl_col_orig": "Originaltext im Dokument",
+        "tbl_col_repl": "Platzhalter",
+        "tbl_empty": "Noch keine Analyse ausgeführt.\nStarte links Schritt 1 oder lade ein Dokument\nmit vorhandener *_ersetzungen.json.",
+        "status_analysis_done": "KI-Analyse fertig in {elapsed} (KI: {ai_time}) • {count} Einträge prüfen & anwenden",
+        "status_applying": "Wende Ersetzungen auf Dokument an...",
         "restore_title": "Hinweis zur Wiederherstellung:",
         "restore_text": "• Wähle oben das anonymisierte Dokument und die dazugehörige *_ersetzungen.json.\n"
                         "• Alle Platzhalter (z. B. [PERSON_1]) werden unter Erhalt des Layouts zurückgesetzt.\n"
@@ -65,6 +73,9 @@ TRANSLATIONS = {
         "lbl_chunk": "Blockgröße (Zeichen):",
         "lbl_temp": "Temperatur:",
         "chk_think": "Thinking / Reasoning aktivieren (langsamer, gründlicher)",
+        "btn_load_json": "JSON laden",
+        "tbl_no_matches": "Keine Treffer gefunden.\nDu kannst über '+ Zeile hinzufügen' manuell Einträge ergänzen.",
+        "status_json_loaded": "JSON geladen: {filename} ({count} Einträge)",
         "categories": {
             "PERSON": {
                 "label": "Personennamen",
@@ -141,7 +152,15 @@ WICHTIGE REGELN:
         "lbl_model": "Model:",
         "lbl_url": "Server URL:",
         "lbl_key": "API Key:",
-        "chk_json": "Apply existing *_ersetzungen.json only (skip AI run)",
+        "btn_analyze": "1. Run AI Analysis",
+        "btn_apply": "2. Apply Table to Document",
+        "btn_add_row": "+ Add Row",
+        "tbl_header": "Detected Replacements (Review & Edit):",
+        "tbl_col_orig": "Original Text in Document",
+        "tbl_col_repl": "Placeholder",
+        "tbl_empty": "No analysis run yet.\nStart Step 1 on the left or select a file\nwith an existing *_ersetzungen.json.",
+        "status_analysis_done": "AI analysis done in {elapsed} (AI: {ai_time}) • Review & apply {count} items",
+        "status_applying": "Applying replacements to document...",
         "restore_title": "Restoration Info:",
         "restore_text": "• Select the anonymized document and its corresponding *_ersetzungen.json above.\n"
                         "• All placeholders (e.g. [PERSON_1]) will be reverted while preserving the layout.\n"
@@ -178,6 +197,9 @@ WICHTIGE REGELN:
         "lbl_chunk": "Chunk Size (Chars):",
         "lbl_temp": "Temperature:",
         "chk_think": "Enable Thinking / Reasoning (slower, deeper)",
+        "btn_load_json": "Load JSON",
+        "tbl_no_matches": "No matches found.\nYou can add entries manually via '+ Add Row'.",
+        "status_json_loaded": "JSON loaded: {filename} ({count} entries)",
         "categories": {
             "PERSON": {
                 "label": "Person Names",
@@ -254,7 +276,15 @@ IMPORTANT RULES:
         "lbl_model": "Modelo:",
         "lbl_url": "URL Servidor:",
         "lbl_key": "Clave API:",
-        "chk_json": "Aplicar solo *_ersetzungen.json existente (sin ejecutar IA)",
+        "btn_analyze": "1. Iniciar análisis de IA",
+        "btn_apply": "2. Aplicar tabla al documento",
+        "btn_add_row": "+ Añadir fila",
+        "tbl_header": "Reemplazos detectados (revisar y editar):",
+        "tbl_col_orig": "Texto original",
+        "tbl_col_repl": "Marcador",
+        "tbl_empty": "Aún no hay análisis.\nInicia el Paso 1 a la izquierda.",
+        "status_analysis_done": "Análisis de IA listo en {elapsed} (IA: {ai_time}) • Revisa {count} elementos",
+        "status_applying": "Aplicando reemplazos al documento...",
         "restore_title": "Información de restauración:",
         "restore_text": "• Selecciona arriba el documento anonimizado y su archivo *_ersetzungen.json.\n"
                         "• Todos los marcadores (ej. [PERSON_1]) se revertirán conservando el diseño.\n"
@@ -291,6 +321,9 @@ IMPORTANT RULES:
         "lbl_chunk": "Tamaño de bloque:",
         "lbl_temp": "Temperatura:",
         "chk_think": "Activar Thinking / Reasoning (más lento)",
+        "btn_load_json": "Cargar JSON",
+        "tbl_no_matches": "No se encontraron coincidencias.\nPuedes añadir entradas manualmente con '+ Añadir fila'.",
+        "status_json_loaded": "JSON cargado: {filename} ({count} entradas)",
         "categories": {
             "PERSON": {
                 "label": "Nombres de personas",
@@ -367,7 +400,15 @@ REGLAS IMPORTANTES:
         "lbl_model": "Modèle :",
         "lbl_url": "URL Serveur :",
         "lbl_key": "Clé API :",
-        "chk_json": "Appliquer uniquement *_ersetzungen.json existant (sans IA)",
+        "btn_analyze": "1. Lancer l'analyse IA",
+        "btn_apply": "2. Appliquer le tableau au document",
+        "btn_add_row": "+ Ajouter une ligne",
+        "tbl_header": "Remplacements détectés (vérifier et modifier) :",
+        "tbl_col_orig": "Texte original",
+        "tbl_col_repl": "Balise",
+        "tbl_empty": "Aucune analyse lancée.\nLancez l'étape 1 à gauche.",
+        "status_analysis_done": "Analyse IA terminée en {elapsed} (IA : {ai_time}) • Vérifiez {count} éléments",
+        "status_applying": "Application des remplacements au document...",
         "restore_title": "Info de restauration :",
         "restore_text": "• Sélectionnez ci-dessus le document anonymisé et son fichier *_ersetzungen.json.\n"
                         "• Tous les espaces réservés (ex. [PERSON_1]) seront rétablis tout en conservant la mise en page.\n"
@@ -404,6 +445,9 @@ REGLAS IMPORTANTES:
         "lbl_chunk": "Taille de bloc :",
         "lbl_temp": "Température :",
         "chk_think": "Activer Thinking / Reasoning (plus lent)",
+        "btn_load_json": "Charger JSON",
+        "tbl_no_matches": "Aucune correspondance trouvée.\nVous pouvez ajouter des entrées manuellement via '+ Ajouter une ligne'.",
+        "status_json_loaded": "JSON chargé : {filename} ({count} entrées)",
         "categories": {
             "PERSON": {
                 "label": "Noms de personnes",
