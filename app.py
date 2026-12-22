@@ -2,6 +2,7 @@ import json
 import os
 import threading
 from pathlib import Path
+import tkinter as tk
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from anonymizer import (
@@ -23,8 +24,8 @@ class AnonymizerApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.lang_code = detect_system_language()
-        self.geometry("1160x820")
-        self.minsize(920, 620)
+        self.geometry("1280x880")
+        self.minsize(1020, 680)
         self.resizable(True, True)
 
         self.selected_file: Path | None = None
@@ -68,16 +69,23 @@ class AnonymizerApp(ctk.CTk):
         )
         self.mode_switch.pack(fill="x", padx=25, pady=(0, 8))
 
-        # Hauptbereich: 2 Spalten (Links = Einstellungen, Rechts = Editierbare JSON-Tabelle)
-        self.main_split = ctk.CTkFrame(self, fg_color="transparent")
+        # Hauptbereich: Mit der Maus verschiebbarer Splitter (tk.PanedWindow)
+        self.main_split = tk.PanedWindow(
+            self,
+            orient=tk.HORIZONTAL,
+            sashwidth=6,
+            sashrelief=tk.FLAT,
+            bg="#2b2b2b",
+            bd=0,
+        )
         self.main_split.pack(fill="both", expand=True, padx=20, pady=(0, 4))
-        self.main_split.columnconfigure(0, weight=5)
-        self.main_split.columnconfigure(1, weight=6)
-        self.main_split.rowconfigure(0, weight=1)
 
-        # --- LINKE SPALTE (Scrollbar) ---
-        self.left_scroll = ctk.CTkScrollableFrame(self.main_split, fg_color="transparent")
-        self.left_scroll.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        # --- LINKE SPALTE (Container + Scrollbar) ---
+        self.left_panel = ctk.CTkFrame(self.main_split, fg_color="transparent")
+        self.main_split.add(self.left_panel, minsize=480, stretch="always")
+
+        self.left_scroll = ctk.CTkScrollableFrame(self.left_panel, fg_color="transparent")
+        self.left_scroll.pack(fill="both", expand=True)
 
         # 1. Dateiauswahl-Frame
         self.file_frame = ctk.CTkFrame(self.left_scroll)
@@ -142,6 +150,14 @@ class AnonymizerApp(ctk.CTk):
         self.var_remove_imgs = ctk.BooleanVar(value=True)
         self.chk_imgs = ctk.CTkCheckBox(grid_frame, text="", variable=self.var_remove_imgs)
         self.chk_imgs.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
+
+        next_idx += 1
+        self.var_remove_watermarks = ctk.BooleanVar(value=False)
+        self.chk_watermarks = ctk.CTkCheckBox(
+            grid_frame, text="", variable=self.var_remove_watermarks,
+            command=self._update_apply_button_state,
+        )
+        self.chk_watermarks.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
 
         # 3. KI-Plattform & Modell-Frame
         self.ai_frame = ctk.CTkFrame(self.left_scroll)
@@ -225,7 +241,7 @@ class AnonymizerApp(ctk.CTk):
 
         # --- RECHTE SPALTE: EDITIERBARE JSON-TABELLE ---
         self.right_panel = ctk.CTkFrame(self.main_split)
-        self.right_panel.grid(row=0, column=1, sticky="nsew", padx=(6, 0), pady=5)
+        self.main_split.add(self.right_panel, minsize=420, stretch="always")
         self.right_panel.columnconfigure(0, weight=1)
         self.right_panel.rowconfigure(2, weight=1)
 
@@ -308,6 +324,7 @@ class AnonymizerApp(ctk.CTk):
 
         self.apply_language()
         self.refresh_models()
+        self.after(100, lambda: self.main_split.sash_place(0, 560, 0))
 
     # --- TABELLEN-HILFSMETHODEN ---
     def load_json_into_table(self):
@@ -443,6 +460,7 @@ class AnonymizerApp(ctk.CTk):
         self.btn_all.configure(text=tr["btn_all"])
         self.btn_none.configure(text=tr["btn_none"])
         self.chk_imgs.configure(text=tr["chk_imgs"])
+        self.chk_watermarks.configure(text=tr["chk_watermarks"])
 
         for key, chk in self.category_checks.items():
             chk.configure(text=tr["categories"][key]["label"])
@@ -486,15 +504,15 @@ class AnonymizerApp(ctk.CTk):
             self.cat_frame.pack(fill="x", padx=4, pady=5)
             self.ai_frame.pack(fill="x", padx=4, pady=5)
             self.adv_frame.pack(fill="x", padx=4, pady=5)
-            self.right_panel.grid(row=0, column=1, sticky="nsew", padx=(6, 0), pady=5)
-            self.main_split.columnconfigure(1, weight=6)
+            if str(self.right_panel) not in self.main_split.panes():
+                self.main_split.add(self.right_panel, minsize=420, stretch="always")
             self.btn_start.configure(text=tr["btn_analyze"])
         else:
             self.cat_frame.pack_forget()
             self.ai_frame.pack_forget()
             self.adv_frame.pack_forget()
-            self.right_panel.grid_forget()
-            self.main_split.columnconfigure(1, weight=0)
+            if str(self.right_panel) in self.main_split.panes():
+                self.main_split.forget(self.right_panel)
             self.row_json.pack(fill="x", padx=12, pady=(0, 8))
             self.restore_info_frame.pack(fill="x", padx=4, pady=5)
             self.btn_start.configure(text=tr["btn_start_restore"])
@@ -511,9 +529,9 @@ class AnonymizerApp(ctk.CTk):
 
     def _update_apply_button_state(self):
         ready = (
-            self.current_mode == "anon"
-            and self.selected_file is not None
-            and (len(self.table_rows) > 0 or self.var_remove_imgs.get())
+                self.current_mode == "anon"
+                and self.selected_file is not None
+                and (len(self.table_rows) > 0 or self.var_remove_imgs.get() or self.var_remove_watermarks.get())
         )
         self.btn_apply.configure(state="normal" if ready else "disabled")
 
@@ -521,6 +539,8 @@ class AnonymizerApp(ctk.CTk):
         for var in self.category_vars.values():
             var.set(state)
         self.var_remove_imgs.set(state)
+        self.var_remove_watermarks.set(state)
+
 
     def on_provider_change(self, selected_provider: str):
         cfg = PROVIDERS[selected_provider]
@@ -611,9 +631,14 @@ class AnonymizerApp(ctk.CTk):
 
         if self.current_mode == "anon":
             selected_cats = [k for k, var in self.category_vars.items() if var.get()]
-            if not selected_cats:
+            if not selected_cats and not self.var_remove_imgs.get() and not self.var_remove_watermarks.get():
                 messagebox.showwarning(tr["dlg_no_sel_title"], tr["dlg_no_sel_msg"])
                 return
+            if not selected_cats:
+                # Nur Bilder/Wasserzeichen aktiv -> KI überspringen und direkt anwenden
+                self.start_apply_mapping()
+                return
+            # Das hat gefehlt: KI-Analyse im Hintergrund-Thread starten
             cancel_event = threading.Event()
             self.cancel_event = cancel_event
             self._set_buttons_busy(True)
@@ -712,10 +737,12 @@ class AnonymizerApp(ctk.CTk):
                 file_path=self.selected_file,
                 mapping=mapping,
                 remove_images=self.var_remove_imgs.get(),
+                remove_watermarks=self.var_remove_watermarks.get(),
                 lang_code=self.lang_code,
                 cancel_event=cancel_event,
                 progress_callback=self.update_progress,
             )
+
             msg = tr["dlg_done_anon"].format(
                 filename=res["out_path"].name,
                 elapsed=res["elapsed_str"],

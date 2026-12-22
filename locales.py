@@ -76,6 +76,7 @@ TRANSLATIONS = {
         "btn_load_json": "JSON laden",
         "tbl_no_matches": "Keine Treffer gefunden.\nDu kannst über '+ Zeile hinzufügen' manuell Einträge ergänzen.",
         "status_json_loaded": "JSON geladen: {filename} ({count} Einträge)",
+        "chk_watermarks": "Wasserzeichen entfernen",
         "categories": {
             "PERSON": {
                 "label": "Personennamen",
@@ -200,6 +201,7 @@ WICHTIGE REGELN:
         "btn_load_json": "Load JSON",
         "tbl_no_matches": "No matches found.\nYou can add entries manually via '+ Add Row'.",
         "status_json_loaded": "JSON loaded: {filename} ({count} entries)",
+        "chk_watermarks": "Remove Watermarks",
         "categories": {
             "PERSON": {
                 "label": "Person Names",
@@ -324,6 +326,7 @@ IMPORTANT RULES:
         "btn_load_json": "Cargar JSON",
         "tbl_no_matches": "No se encontraron coincidencias.\nPuedes añadir entradas manualmente con '+ Añadir fila'.",
         "status_json_loaded": "JSON cargado: {filename} ({count} entradas)",
+        "chk_watermarks": "Eliminar marcas de agua",
         "categories": {
             "PERSON": {
                 "label": "Nombres de personas",
@@ -448,6 +451,7 @@ REGLAS IMPORTANTES:
         "btn_load_json": "Charger JSON",
         "tbl_no_matches": "Aucune correspondance trouvée.\nVous pouvez ajouter des entrées manuellement via '+ Ajouter une ligne'.",
         "status_json_loaded": "JSON chargé : {filename} ({count} entrées)",
+        "chk_watermarks": "Supprimer les filigranes",
         "categories": {
             "PERSON": {
                 "label": "Noms de personnes",

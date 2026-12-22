@@ -323,11 +323,138 @@ def analyze_document(
         "ai_time_str": ai_elapsed,
     }
 
+def remove_docx_watermarks(doc: docx.Document) -> int:
+    """Entfernt Word-Wasserzeichen (Text & Bild) aus allen Kopfzeilen-XMLs."""
+    removed = 0
+    watermark_markers = ("PowerPlusWaterMarkObject", "WordPictureWatermark", "Watermark")
+
+    for section in doc.sections:
+        for header in (section.header, section.first_page_header, section.even_page_header):
+            if header is None:
+                continue
+            header_el = header._element
+            for elem in list(header_el.iter()):
+                id_attr = elem.get("id", "")
+                name_attr = elem.get("name", "")
+                # Prüft VML-Shapes/WordArt und Drawing-Namen auf typische Wasserzeichen-IDs
+                if any(m.lower() in id_attr.lower() or m.lower() in name_attr.lower() for m in watermark_markers):
+                    parent = elem.getparent()
+                    if parent is not None:
+                        parent.remove(elem)
+                        removed += 1
+                # Zusätzlich: <w:pict> mit enthaltenem Watermark-Shape komplett entfernen
+                elif elem.tag.endswith("}pict"):
+                    xml_str = elem.xml if hasattr(elem, "xml") else ""
+                    if any(m in xml_str for m in watermark_markers):
+                        parent = elem.getparent()
+                        if parent is not None:
+                            parent.remove(elem)
+                            removed += 1
+    return removed
+
+
+def _strip_watermark_from_stream(stream: str) -> str:
+    # 1. /OC /MCx BDC ... EMC entfernen, falls Watermark-Tag im Block steht
+    stream = re.sub(
+        r"/OC\s+/[^\s]*(?:[Ww]atermark|[Ww]asserzeichen)[^\s]*\s+BDC.*?EMC",
+        "",
+        stream,
+        flags=re.DOTALL,
+    )
+
+    # 2. q ... cm ... BT ... ET ... Q Blöcke mit Rotations-Matrix (b oder c != 0) entfernen
+    def _drop_rotated_q(match: re.Match) -> str:
+        block = match.group(0)
+        cm = re.search(
+            r"([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+\s+cm\b",
+            block,
+        )
+        if cm:
+            b, c = float(cm.group(2)), float(cm.group(3))
+            if (abs(b) > 0.1 or abs(c) > 0.1) and "BT" in block:
+                return ""
+        return block
+
+    stream = re.sub(r"q\b[^qQ]*?Q\b", _drop_rotated_q, stream, flags=re.DOTALL)
+
+    # 3. Falls doch über Tm gedreht: BT ... Tm ... ET entfernen
+    def _drop_rotated_bt(match: re.Match) -> str:
+        block = match.group(0)
+        tm = re.search(
+            r"([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+[-+]?\d*\.?\d+\s+[-+]?\d*\.?\d+\s+Tm\b",
+            block,
+        )
+        if tm:
+            b, c = float(tm.group(2)), float(tm.group(3))
+            if abs(b) > 0.1 or abs(c) > 0.1:
+                return ""
+        return block
+
+    stream = re.sub(r"BT\b.*?\bET", _drop_rotated_bt, stream, flags=re.DOTALL)
+    return stream
+
+
+def remove_pdf_watermarks(doc: pymupdf.Document) -> int:
+    removed = 0
+    watermark_keywords = ("watermark", "wasserzeichen")
+
+    # 1. OCG-Ebenen (Layer) ausschalten
+    try:
+        ocgs = doc.get_ocgs()
+        if ocgs:
+            wm_ocgs = [
+                xref
+                for xref, info in ocgs.items()
+                if any(kw in str(info.get("name", "")).lower() for kw in watermark_keywords)
+            ]
+            if wm_ocgs:
+                doc.set_ocg_states(on=None, off=wm_ocgs)
+                removed += len(wm_ocgs)
+    except Exception:
+        pass
+
+    # 2. Seiten-Content-Streams bereinigen
+    for page in doc:
+        page.clean_contents()
+        for xref in page.get_contents():
+            try:
+                raw = doc.xref_stream(xref).decode("latin-1", errors="ignore")
+                cleaned = _strip_watermark_from_stream(raw)
+                if cleaned != raw:
+                    doc.update_stream(xref, cleaned.encode("latin-1"))
+                    removed += 1
+            except Exception:
+                pass
+
+    # 3. Form-XObjects (hier verstecken PDF-Generatoren Wasserzeichen am liebsten!)
+    for xref in range(1, doc.xref_length()):
+        try:
+            obj_str = doc.xref_object(xref)
+            if "/Subtype /Form" in obj_str:
+                raw = doc.xref_stream(xref).decode("latin-1", errors="ignore")
+                cleaned = _strip_watermark_from_stream(raw)
+                if cleaned != raw:
+                    doc.update_stream(xref, cleaned.encode("latin-1"))
+                    removed += 1
+        except Exception:
+            pass
+
+    # 4. /Watermark-Annotationen löschen
+    for page in doc:
+        for annot in list(page.annots() or []):
+            if annot.type[1] == "Watermark" or any(
+                kw in str(annot.info).lower() for kw in watermark_keywords
+            ):
+                page.delete_annot(annot)
+                removed += 1
+
+    return removed
 
 def apply_anonymization(
     file_path: Path,
     mapping: dict[str, str],
     remove_images: bool = True,
+    remove_watermarks: bool = False,
     lang_code: str = "de",
     cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[float, str], None]] = None,
@@ -357,6 +484,8 @@ def apply_anonymization(
             replace_in_paragraph(p, mapping)
         if remove_images:
             remove_docx_images(doc)
+        if remove_watermarks:
+            remove_docx_watermarks(doc)
 
         check_cancelled()
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.docx")
@@ -370,11 +499,18 @@ def apply_anonymization(
         check_cancelled()
         report(0.4, t["status_apply_pdf"])
         doc = pymupdf.open(str(file_path))
+        if remove_watermarks:
+            remove_pdf_watermarks(doc)
         for page in doc:
             check_cancelled()
+            page_area = page.rect.width * page.rect.height
             for original in sorted(mapping.keys(), key=len, reverse=True):
                 placeholder = mapping[original]
                 for rect in page.search_for(original):
+                    # Sicherheitsnetz: normale Textzeilen sind flach (< 40 pt hoch).
+                    # Hohe Boxen sind fast immer diagonaler Wasserzeichen-Text.
+                    if rect.height > 40 or (rect.width * rect.height) > page_area * 0.15:
+                        continue
                     page.add_redact_annot(rect, text=placeholder, fill=(0, 0, 0), text_color=(1, 1, 1))
             if remove_images:
                 for img_info in page.get_images(full=True):
