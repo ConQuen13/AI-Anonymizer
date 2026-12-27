@@ -350,7 +350,7 @@ def analyze_document(
     use_cpu: bool = False,
     timeout: Optional[int] = 180,
 ) -> dict:
-    """Schritt 1: Analysiert das Dokument per KI und speichert die *_ersetzungen.json."""
+    """Analysiert das Dokument per KI und speichert eine JSON nur bei Treffern."""
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
     start_total = time.perf_counter()
     total_ai_seconds = 0.0
@@ -368,7 +368,7 @@ def analyze_document(
     system_prompt = build_system_prompt(active_cats, lang_code, enable_thinking=enable_thinking)
 
     suffix = file_path.suffix.lower()
-    log_path = file_path.with_name(f"{file_path.stem}_ersetzungen.json")
+    log_path: Optional[Path] = None
     found_items = []
 
     if not active_cats:
@@ -428,7 +428,9 @@ def analyze_document(
     else:
         raise ValueError("Only .docx and .pdf files are supported.")
 
-    log_path.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
+    if mapping:
+        log_path = file_path.with_name(f"{file_path.stem}_ersetzungen.json")
+        log_path.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
 
     total_elapsed = format_duration(time.perf_counter() - start_total)
     ai_elapsed = format_duration(total_ai_seconds)
@@ -580,7 +582,7 @@ def apply_anonymization(
     progress_callback: Optional[Callable[[float, str], None]] = None,
     remove_metadata: bool = False,
 ) -> dict:
-    """Schritt 2: Speichert die bearbeitete Tabelle in die JSON und schwärzt das Dokument."""
+    """Wendet Ersetzungen und Dokumentoptionen an; JSON wird nur bei Ersetzungen gespeichert."""
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
     start_total = time.perf_counter()
 
@@ -592,8 +594,10 @@ def apply_anonymization(
         if progress_callback:
             progress_callback(progress, message)
 
-    log_path = file_path.with_name(f"{file_path.stem}_ersetzungen.json")
-    log_path.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
+    log_path: Optional[Path] = None
+    if mapping:
+        log_path = file_path.with_name(f"{file_path.stem}_ersetzungen.json")
+        log_path.write_text(json.dumps(mapping, indent=2, ensure_ascii=False), encoding="utf-8")
 
     suffix = file_path.suffix.lower()
     if suffix == ".docx":

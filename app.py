@@ -155,20 +155,25 @@ class AnonymizerApp(ctk.CTk):
         for idx, key in enumerate(cat_keys):
             var = ctk.BooleanVar(value=True)
             self.category_vars[key] = var
-            chk = ctk.CTkCheckBox(grid_frame, text="", variable=var)
+            chk = ctk.CTkCheckBox(
+                grid_frame, text="", variable=var, command=self._update_start_button_state
+            )
             chk.grid(row=idx // 2, column=idx % 2, padx=4, pady=4, sticky="w")
             self.category_checks[key] = chk
 
         next_idx = len(cat_keys)
         self.var_remove_imgs = ctk.BooleanVar(value=True)
-        self.chk_imgs = ctk.CTkCheckBox(grid_frame, text="", variable=self.var_remove_imgs)
+        self.chk_imgs = ctk.CTkCheckBox(
+            grid_frame, text="", variable=self.var_remove_imgs,
+            command=self._on_document_options_change,
+        )
         self.chk_imgs.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
 
         next_idx += 1
         self.var_remove_watermarks = ctk.BooleanVar(value=False)
         self.chk_watermarks = ctk.CTkCheckBox(
             grid_frame, text="", variable=self.var_remove_watermarks,
-            command=self._update_apply_button_state,
+            command=self._on_document_options_change,
         )
         self.chk_watermarks.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
 
@@ -176,7 +181,7 @@ class AnonymizerApp(ctk.CTk):
         self.var_remove_metadata = ctk.BooleanVar(value=True)
         self.chk_metadata = ctk.CTkCheckBox(
             grid_frame, text="", variable=self.var_remove_metadata,
-            command=self._update_apply_button_state,
+            command=self._on_document_options_change,
         )
         self.chk_metadata.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
 
@@ -560,10 +565,10 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_restore_title.configure(text=tr["restore_title"])
         self.lbl_restore_text.configure(text=tr["restore_text"])
 
-        self.btn_start.configure(text=tr["btn_analyze"] if self.current_mode == "anon" else tr["btn_start_restore"])
         self.btn_cancel.configure(text=tr["btn_cancel"])
         self.lbl_status.configure(text=tr["status_ready"] if self.selected_file is None else tr["status_ready_start"])
         self.btn_load_json_tbl.configure(text=tr["btn_load_json"])
+        self._update_start_button_state()
 
     def on_mode_change(self, selected_label: str):
         tr = self.t()
@@ -579,7 +584,6 @@ class AnonymizerApp(ctk.CTk):
             self.adv_frame.pack(fill="x", padx=4, pady=5)
             if str(self.right_panel) not in self.main_split.panes():
                 self.main_split.add(self.right_panel, minsize=420, stretch="always")
-            self.btn_start.configure(text=tr["btn_analyze"])
         else:
             self.cat_frame.pack_forget()
             self.ai_frame.pack_forget()
@@ -588,17 +592,24 @@ class AnonymizerApp(ctk.CTk):
                 self.main_split.forget(self.right_panel)
             self.row_json.pack(fill="x", padx=12, pady=(0, 8))
             self.restore_info_frame.pack(fill="x", padx=4, pady=5)
-            self.btn_start.configure(text=tr["btn_start_restore"])
 
         self._update_start_button_state()
         self._update_apply_button_state()
 
     def _update_start_button_state(self):
         if self.current_mode == "anon":
-            ready = self.selected_file is not None
+            has_ai_categories = any(var.get() for var in self.category_vars.values())
+            has_document_options = (
+                self.var_remove_imgs.get()
+                or self.var_remove_watermarks.get()
+                or self.var_remove_metadata.get()
+            )
+            ready = self.selected_file is not None and (has_ai_categories or has_document_options)
+            text = self.t()["btn_analyze"] if has_ai_categories else self.t()["btn_clean"]
         else:
             ready = self.selected_file is not None and self.selected_json is not None
-        self.btn_start.configure(state="normal" if ready else "disabled")
+            text = self.t()["btn_start_restore"]
+        self.btn_start.configure(text=text, state="normal" if ready else "disabled")
 
     def _update_apply_button_state(self):
         ready = (
@@ -619,6 +630,12 @@ class AnonymizerApp(ctk.CTk):
         self.var_remove_imgs.set(state)
         self.var_remove_watermarks.set(state)
         self.var_remove_metadata.set(state)
+        self._update_start_button_state()
+        self._update_apply_button_state()
+
+    def _on_document_options_change(self):
+        self._update_start_button_state()
+        self._update_apply_button_state()
 
     def _toggle_section(self, section: str):
         expanded = not self.section_expanded[section]
@@ -753,8 +770,7 @@ class AnonymizerApp(ctk.CTk):
                 messagebox.showwarning(tr["dlg_no_sel_title"], tr["dlg_no_sel_msg"])
                 return
             if not selected_cats:
-                # Nur Dokumentoptionen aktiv -> KI überspringen und direkt anwenden
-                self.start_apply_mapping()
+                self.start_apply_mapping(use_table=False)
                 return
             # Das hat gefehlt: KI-Analyse im Hintergrund-Thread starten
             cancel_event = threading.Event()
@@ -773,10 +789,10 @@ class AnonymizerApp(ctk.CTk):
             threading.Thread(target=self._run_deanonymize, args=(cancel_event,), daemon=True).start()
 
     # --- SCHRITT 2: TABELLE AUF DOKUMENT ANWENDEN ---
-    def start_apply_mapping(self):
+    def start_apply_mapping(self, use_table: bool = True):
         if not self.selected_file:
             return
-        mapping = self.collect_table_mapping()
+        mapping = self.collect_table_mapping() if use_table else {}
         cancel_event = threading.Event()
         self.cancel_event = cancel_event
         self._set_buttons_busy(True)
@@ -813,9 +829,8 @@ class AnonymizerApp(ctk.CTk):
                 use_cpu=self.var_use_cpu.get(),
                 timeout=int(self.slider_timeout.get()) or None,
             )
-            log_path: Path = res["log_path"]
+            log_path: Path | None = res["log_path"]
             mapping: dict[str, str] = res.get("mapping", {})
-            self.selected_json = log_path
             self.after(0, lambda lp=log_path, mp=mapping: self._on_analysis_done(lp, mp))
         except OperationCancelled:
             self.after(0, self._on_cancelled)
@@ -824,16 +839,18 @@ class AnonymizerApp(ctk.CTk):
             self.after(0, lambda: messagebox.showerror(tr["dlg_err_title"], tr["dlg_err_msg"].format(err=err_msg)))
             self.after(0, lambda: self._set_buttons_busy(False))
 
-    def _on_analysis_done(self, log_path: Path, fallback_mapping: dict[str, str]):
-        # Direkt aus der frisch geschriebenen JSON laden (identisch zum Datei-Öffnen-Pfad)
+    def _on_analysis_done(self, log_path: Path | None, fallback_mapping: dict[str, str]):
         mapping = fallback_mapping
-        if log_path and log_path.exists():
+        if log_path is not None and log_path.exists():
             try:
                 mapping = json.loads(log_path.read_text(encoding="utf-8"))
             except Exception:
                 pass
 
-        self.lbl_json.configure(text=log_path.name)
+        self.selected_json = log_path if log_path is not None and log_path.exists() else None
+        self.lbl_json.configure(
+            text=self.selected_json.name if self.selected_json is not None else self.t()["no_json"]
+        )
         self.populate_table(mapping, analyzed=True)
 
         # Erzwingt sofortiges Neuzeichnen der Scroll-Fläche im CTkScrollableFrame
