@@ -7,6 +7,7 @@ from typing import Callable, Optional
 import docx
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
+from lxml import etree
 import pymupdf
 import requests
 from locales import TRANSLATIONS
@@ -106,6 +107,8 @@ def query_llm(
     num_ctx: int = 4096,
     enable_thinking: bool = False,
     temperature: float = 0.0,
+    use_cpu: bool = False,
+    timeout: Optional[int] = 180,
 ) -> tuple[list[dict], float]:
     if len(text_chunk.strip()) < 20:
         return [], 0.0
@@ -113,6 +116,7 @@ def query_llm(
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
     clean_url = base_url.rstrip("/")
     user_prompt = t["user_prompt_template"].format(text=text_chunk)
+    request_timeout = None if timeout == 0 else timeout
 
     t0 = time.perf_counter()
     if provider == "Ollama (Lokal)":
@@ -128,7 +132,9 @@ def query_llm(
                 "num_ctx": num_ctx,
             },
         }
-        response = requests.post(f"{clean_url}/api/generate", json=payload, timeout=180)
+        if use_cpu:
+            payload["options"]["num_gpu"] = 0
+        response = requests.post(f"{clean_url}/api/generate", json=payload, timeout=request_timeout)
         response.raise_for_status()
         raw_output = response.json().get("response", "{}")
     else:
@@ -148,7 +154,7 @@ def query_llm(
         if not enable_thinking and any(tag in model_name.lower() for tag in ("o1", "o3", "gpt-5", "qwen3", "r1")):
             payload["reasoning_effort"] = "none"
 
-        response = requests.post(f"{clean_url}/chat/completions", headers=headers, json=payload, timeout=180)
+        response = requests.post(f"{clean_url}/chat/completions", headers=headers, json=payload, timeout=request_timeout)
         response.raise_for_status()
         raw_output = response.json()["choices"][0]["message"]["content"]
     llm_duration = time.perf_counter() - t0
@@ -200,6 +206,114 @@ def remove_docx_images(doc) -> int:
     return removed
 
 
+def remove_pdf_metadata(doc: pymupdf.Document) -> int:
+    metadata = doc.metadata or {}
+    removed = sum(
+        bool(value) for key, value in metadata.items() if key not in {"format", "encryption"}
+    )
+    doc.set_metadata({})
+
+    try:
+        if doc.get_xml_metadata():
+            removed += 1
+        doc.del_xml_metadata()
+    except Exception:
+        pass
+
+    for name in doc.embfile_names():
+        doc.embfile_del(name)
+        removed += 1
+
+    removed += len(doc.get_toc())
+    doc.set_toc([])
+    return removed
+
+
+def remove_docx_metadata(doc: docx.Document) -> int:
+    def update_part_xml(part, root):
+        if hasattr(part, "_element"):
+            part._element = root
+        else:
+            part._blob = etree.tostring(
+                root, xml_declaration=True, encoding="UTF-8", standalone=True
+            )
+
+    properties = doc.core_properties
+    fields = (
+        "author",
+        "last_modified_by",
+        "title",
+        "subject",
+        "keywords",
+        "comments",
+        "category",
+        "content_status",
+        "identifier",
+        "language",
+    )
+    removed = sum(bool(getattr(properties, field)) for field in fields)
+    removed += properties.revision != 1
+
+    for field in fields:
+        setattr(properties, field, "")
+    properties.revision = 1
+
+    core_properties_element = properties._element
+    for child in list(core_properties_element):
+        if isinstance(child.tag, str) and etree.QName(child).localname != "revision":
+            if etree.QName(child).localname not in {
+                "creator", "lastModifiedBy", "title", "subject", "keywords",
+                "description", "category", "contentStatus", "identifier", "language",
+            }:
+                removed += bool(child.text)
+                core_properties_element.remove(child)
+
+    for part in doc.part.package.parts:
+        part_name = str(part.partname).lower()
+        if part_name == "/docprops/app.xml":
+            root = etree.fromstring(part.blob)
+            for element in list(root):
+                removed += any(child.text for child in element.iter() if isinstance(child.tag, str))
+                root.remove(element)
+            update_part_xml(part, root)
+        elif part_name == "/docprops/custom.xml":
+            root = etree.fromstring(part.blob)
+            custom_properties = list(root)
+            removed += len(custom_properties)
+            for element in custom_properties:
+                root.remove(element)
+            update_part_xml(part, root)
+        elif part_name.endswith("/comments.xml"):
+            root = etree.fromstring(part.blob)
+            changed = False
+            for element in root.iter():
+                if not isinstance(element.tag, str):
+                    continue
+                for attribute in list(element.attrib):
+                    if etree.QName(attribute).localname in {"author", "initials"} and element.get(attribute):
+                        element.set(attribute, "")
+                        removed += 1
+                        changed = True
+            if changed:
+                update_part_xml(part, root)
+        elif part_name.endswith("/people.xml"):
+            root = etree.fromstring(part.blob)
+            changed = False
+            for element in list(root.iter()):
+                if not isinstance(element.tag, str):
+                    continue
+                if etree.QName(element).localname == "person":
+                    removed += 1
+                    parent = element.getparent()
+                    if parent is not None:
+                        parent.remove(element)
+                        changed = True
+            if changed:
+                update_part_xml(part, root)
+
+    return removed
+
+
 def replace_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]):
     if not paragraph.text:
         return
@@ -233,6 +347,8 @@ def analyze_document(
     chunk_size: int = 3500,
     cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[float, str], None]] = None,
+    use_cpu: bool = False,
+    timeout: Optional[int] = 180,
 ) -> dict:
     """Schritt 1: Analysiert das Dokument per KI und speichert die *_ersetzungen.json."""
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
@@ -281,6 +397,8 @@ def analyze_document(
             items, dur = query_llm(
                 chunk, provider, base_url, model_name, api_key, system_prompt, allowed_set,
                 lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
+                use_cpu=use_cpu,
+                timeout=timeout,
             )
             found_items.extend(items)
             total_ai_seconds += dur
@@ -299,6 +417,8 @@ def analyze_document(
             items, dur = query_llm(
                 page.get_text("text"), provider, base_url, model_name, api_key, system_prompt, allowed_set,
                 lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
+                use_cpu=use_cpu,
+                timeout=timeout,
             )
             found_items.extend(items)
             total_ai_seconds += dur
@@ -458,6 +578,7 @@ def apply_anonymization(
     lang_code: str = "de",
     cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[float, str], None]] = None,
+    remove_metadata: bool = False,
 ) -> dict:
     """Schritt 2: Speichert die bearbeitete Tabelle in die JSON und schwärzt das Dokument."""
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
@@ -486,6 +607,8 @@ def apply_anonymization(
             remove_docx_images(doc)
         if remove_watermarks:
             remove_docx_watermarks(doc)
+        if remove_metadata:
+            remove_docx_metadata(doc)
 
         check_cancelled()
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.docx")
@@ -517,6 +640,9 @@ def apply_anonymization(
                     for img_rect in page.get_image_rects(img_info[0]):
                         page.add_redact_annot(img_rect, text="[BILD/STEMPEL]", fill=(0, 0, 0), text_color=(1, 1, 1))
             page.apply_redactions()
+
+        if remove_metadata:
+            remove_pdf_metadata(doc)
 
         check_cancelled()
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.pdf")

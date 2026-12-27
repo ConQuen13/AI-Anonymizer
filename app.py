@@ -86,6 +86,9 @@ class AnonymizerApp(ctk.CTk):
 
         self.left_scroll = ctk.CTkScrollableFrame(self.left_panel, fg_color="transparent")
         self.left_scroll.pack(fill="both", expand=True)
+        self.section_expanded = {"categories": True, "ai": True, "advanced": False}
+        self.section_buttons: dict[str, ctk.CTkButton] = {}
+        self.section_contents: dict[str, ctk.CTkFrame] = {}
 
         # 1. Dateiauswahl-Frame
         self.file_frame = ctk.CTkFrame(self.left_scroll)
@@ -115,6 +118,15 @@ class AnonymizerApp(ctk.CTk):
         cat_header = ctk.CTkFrame(self.cat_frame, fg_color="transparent")
         cat_header.pack(fill="x", padx=12, pady=(10, 4))
 
+        self.section_buttons["categories"] = ctk.CTkButton(
+            cat_header,
+            text="▼",
+            width=24,
+            height=24,
+            command=lambda: self._toggle_section("categories"),
+        )
+        self.section_buttons["categories"].pack(side="left", padx=(0, 6))
+
         self.lbl_cat_header = ctk.CTkLabel(cat_header, text="", font=ctk.CTkFont(weight="bold"))
         self.lbl_cat_header.pack(side="left")
 
@@ -131,6 +143,7 @@ class AnonymizerApp(ctk.CTk):
         self.btn_all.pack(side="right")
 
         grid_frame = ctk.CTkFrame(self.cat_frame, fg_color="transparent")
+        self.section_contents["categories"] = grid_frame
         grid_frame.pack(fill="x", padx=12, pady=(4, 10))
         grid_frame.columnconfigure(0, weight=1)
         grid_frame.columnconfigure(1, weight=1)
@@ -159,18 +172,40 @@ class AnonymizerApp(ctk.CTk):
         )
         self.chk_watermarks.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
 
+        next_idx += 1
+        self.var_remove_metadata = ctk.BooleanVar(value=True)
+        self.chk_metadata = ctk.CTkCheckBox(
+            grid_frame, text="", variable=self.var_remove_metadata,
+            command=self._update_apply_button_state,
+        )
+        self.chk_metadata.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
+
         # 3. KI-Plattform & Modell-Frame
         self.ai_frame = ctk.CTkFrame(self.left_scroll)
         self.ai_frame.pack(fill="x", padx=4, pady=5)
-        self.ai_frame.columnconfigure(1, weight=1)
 
-        self.lbl_ai_header = ctk.CTkLabel(self.ai_frame, text="", font=ctk.CTkFont(weight="bold"))
-        self.lbl_ai_header.grid(row=0, column=0, columnspan=3, padx=12, pady=(10, 6), sticky="w")
+        ai_header = ctk.CTkFrame(self.ai_frame, fg_color="transparent")
+        ai_header.pack(fill="x", padx=12, pady=(10, 6))
+        self.section_buttons["ai"] = ctk.CTkButton(
+            ai_header,
+            text="▼",
+            width=24,
+            height=24,
+            command=lambda: self._toggle_section("ai"),
+        )
+        self.section_buttons["ai"].pack(side="left", padx=(0, 6))
+        self.lbl_ai_header = ctk.CTkLabel(ai_header, text="", font=ctk.CTkFont(weight="bold"))
+        self.lbl_ai_header.pack(side="left")
 
-        self.lbl_provider = ctk.CTkLabel(self.ai_frame, text="")
+        self.ai_content = ctk.CTkFrame(self.ai_frame, fg_color="transparent")
+        self.section_contents["ai"] = self.ai_content
+        self.ai_content.pack(fill="x")
+        self.ai_content.columnconfigure(1, weight=1)
+
+        self.lbl_provider = ctk.CTkLabel(self.ai_content, text="")
         self.lbl_provider.grid(row=1, column=0, padx=12, pady=5, sticky="w")
         self.combo_provider = ctk.CTkComboBox(
-            self.ai_frame,
+            self.ai_content,
             values=list(PROVIDERS.keys()),
             command=self.on_provider_change,
             state="readonly",
@@ -178,59 +213,93 @@ class AnonymizerApp(ctk.CTk):
         self.combo_provider.set("Ollama (Lokal)")
         self.combo_provider.grid(row=1, column=1, columnspan=2, padx=(0, 12), pady=5, sticky="ew")
 
-        self.lbl_model = ctk.CTkLabel(self.ai_frame, text="")
+        self.lbl_model = ctk.CTkLabel(self.ai_content, text="")
         self.lbl_model.grid(row=2, column=0, padx=12, pady=5, sticky="w")
-        self.combo_model = ctk.CTkComboBox(self.ai_frame, values=["..."])
+        self.combo_model = ctk.CTkComboBox(self.ai_content, values=["..."])
         self.combo_model.grid(row=2, column=1, padx=(0, 6), pady=5, sticky="ew")
 
-        self.btn_refresh = ctk.CTkButton(self.ai_frame, text="↻", width=36, command=self.refresh_models)
+        self.btn_refresh = ctk.CTkButton(self.ai_content, text="↻", width=36, command=self.refresh_models)
         self.btn_refresh.grid(row=2, column=2, padx=(0, 12), pady=5)
 
-        self.lbl_url = ctk.CTkLabel(self.ai_frame, text="")
+        self.lbl_url = ctk.CTkLabel(self.ai_content, text="")
         self.lbl_url.grid(row=3, column=0, padx=12, pady=(5, 10), sticky="w")
-        self.entry_url = ctk.CTkEntry(self.ai_frame)
+        self.entry_url = ctk.CTkEntry(self.ai_content)
         self.entry_url.insert(0, PROVIDERS["Ollama (Lokal)"]["default_url"])
         self.entry_url.grid(row=3, column=1, columnspan=2, padx=(0, 12), pady=(5, 10), sticky="ew")
 
-        self.lbl_key = ctk.CTkLabel(self.ai_frame, text="")
-        self.entry_key = ctk.CTkEntry(self.ai_frame, show="*", placeholder_text="sk-...")
+        self.lbl_key = ctk.CTkLabel(self.ai_content, text="")
+        self.entry_key = ctk.CTkEntry(self.ai_content, show="*", placeholder_text="sk-...")
 
         # 3b. Erweiterte KI-Parameter-Frame
         self.adv_frame = ctk.CTkFrame(self.left_scroll)
         self.adv_frame.pack(fill="x", padx=4, pady=5)
-        self.adv_frame.columnconfigure(1, weight=1)
-        self.adv_frame.columnconfigure(3, weight=1)
 
-        self.lbl_adv_header = ctk.CTkLabel(self.adv_frame, text="", font=ctk.CTkFont(weight="bold"))
-        self.lbl_adv_header.grid(row=0, column=0, columnspan=4, padx=12, pady=(8, 4), sticky="w")
+        adv_header = ctk.CTkFrame(self.adv_frame, fg_color="transparent")
+        adv_header.pack(fill="x", padx=12, pady=(8, 4))
+        self.section_buttons["advanced"] = ctk.CTkButton(
+            adv_header,
+            text="▶",
+            width=24,
+            height=24,
+            command=lambda: self._toggle_section("advanced"),
+        )
+        self.section_buttons["advanced"].pack(side="left", padx=(0, 6))
+        self.lbl_adv_header = ctk.CTkLabel(adv_header, text="", font=ctk.CTkFont(weight="bold"))
+        self.lbl_adv_header.pack(side="left")
 
-        self.lbl_ctx = ctk.CTkLabel(self.adv_frame, text="")
+        self.adv_content = ctk.CTkFrame(self.adv_frame, fg_color="transparent")
+        self.section_contents["advanced"] = self.adv_content
+        self.adv_content.columnconfigure(1, weight=1)
+        self.adv_content.columnconfigure(3, weight=1)
+
+        self.lbl_ctx = ctk.CTkLabel(self.adv_content, text="")
         self.lbl_ctx.grid(row=1, column=0, padx=(12, 4), pady=4, sticky="w")
         self.combo_ctx = ctk.CTkComboBox(
-            self.adv_frame, values=["2048", "4096", "8192", "16384", "32768"], width=95
+            self.adv_content, values=["2048", "4096", "8192", "16384", "32768"], width=95
         )
         self.combo_ctx.set("4096")
         self.combo_ctx.grid(row=1, column=1, padx=(0, 8), pady=4, sticky="w")
 
-        self.lbl_chunk = ctk.CTkLabel(self.adv_frame, text="")
+        self.lbl_chunk = ctk.CTkLabel(self.adv_content, text="")
         self.lbl_chunk.grid(row=1, column=2, padx=(4, 4), pady=4, sticky="w")
         self.combo_chunk = ctk.CTkComboBox(
-            self.adv_frame, values=["2000", "3500", "5000", "8000"], width=95
+            self.adv_content, values=["2000", "3500", "5000", "8000"], width=95
         )
         self.combo_chunk.set("3500")
         self.combo_chunk.grid(row=1, column=3, padx=(0, 12), pady=4, sticky="w")
 
-        self.lbl_temp = ctk.CTkLabel(self.adv_frame, text="")
+        self.lbl_temp = ctk.CTkLabel(self.adv_content, text="")
         self.lbl_temp.grid(row=2, column=0, padx=(12, 4), pady=(4, 10), sticky="w")
         self.combo_temp = ctk.CTkComboBox(
-            self.adv_frame, values=["0.0", "0.1", "0.2", "0.4"], width=95
+            self.adv_content, values=["0.0", "0.1", "0.2", "0.4"], width=95
         )
         self.combo_temp.set("0.0")
         self.combo_temp.grid(row=2, column=1, padx=(0, 8), pady=(4, 10), sticky="w")
 
         self.var_thinking = ctk.BooleanVar(value=False)
-        self.chk_think = ctk.CTkCheckBox(self.adv_frame, text="", variable=self.var_thinking)
+        self.chk_think = ctk.CTkCheckBox(self.adv_content, text="", variable=self.var_thinking)
         self.chk_think.grid(row=2, column=2, columnspan=2, padx=(4, 12), pady=(4, 10), sticky="w")
+
+        self.var_use_cpu = ctk.BooleanVar(value=False)
+        self.chk_cpu_only = ctk.CTkSwitch(
+            self.adv_content, text="", variable=self.var_use_cpu
+        )
+        self.chk_cpu_only.grid(row=3, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
+
+        self.lbl_timeout = ctk.CTkLabel(self.adv_content, text="")
+        self.lbl_timeout.grid(row=4, column=0, padx=(12, 4), pady=(0, 10), sticky="w")
+        self.slider_timeout = ctk.CTkSlider(
+            self.adv_content,
+            from_=0,
+            to=1800,
+            number_of_steps=1800,
+            command=self._update_timeout_display,
+        )
+        self.slider_timeout.set(180)
+        self.slider_timeout.grid(row=4, column=1, columnspan=2, padx=(0, 8), pady=(0, 10), sticky="ew")
+        self.lbl_timeout_value = ctk.CTkLabel(self.adv_content, text="")
+        self.lbl_timeout_value.grid(row=4, column=3, padx=(0, 12), pady=(0, 10), sticky="e")
+        self._update_timeout_display(180)
 
         # 4. Hinweis-Box für De-Anonymisierung
         self.restore_info_frame = ctk.CTkFrame(self.left_scroll)
@@ -461,6 +530,7 @@ class AnonymizerApp(ctk.CTk):
         self.btn_none.configure(text=tr["btn_none"])
         self.chk_imgs.configure(text=tr["chk_imgs"])
         self.chk_watermarks.configure(text=tr["chk_watermarks"])
+        self.chk_metadata.configure(text=tr["chk_metadata"])
 
         for key, chk in self.category_checks.items():
             chk.configure(text=tr["categories"][key]["label"])
@@ -476,6 +546,9 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_chunk.configure(text=tr["lbl_chunk"])
         self.lbl_temp.configure(text=tr["lbl_temp"])
         self.chk_think.configure(text=tr["chk_think"])
+        self.chk_cpu_only.configure(text=tr["chk_cpu_only"])
+        self.lbl_timeout.configure(text=tr["lbl_timeout"])
+        self._update_timeout_display(self.slider_timeout.get())
 
         self.lbl_tbl_header.configure(text=tr["tbl_header"])
         self.btn_add_row.configure(text=tr["btn_add_row"])
@@ -531,7 +604,12 @@ class AnonymizerApp(ctk.CTk):
         ready = (
                 self.current_mode == "anon"
                 and self.selected_file is not None
-                and (len(self.table_rows) > 0 or self.var_remove_imgs.get() or self.var_remove_watermarks.get())
+                and (
+                    len(self.table_rows) > 0
+                    or self.var_remove_imgs.get()
+                    or self.var_remove_watermarks.get()
+                    or self.var_remove_metadata.get()
+                )
         )
         self.btn_apply.configure(state="normal" if ready else "disabled")
 
@@ -540,12 +618,39 @@ class AnonymizerApp(ctk.CTk):
             var.set(state)
         self.var_remove_imgs.set(state)
         self.var_remove_watermarks.set(state)
+        self.var_remove_metadata.set(state)
 
+    def _toggle_section(self, section: str):
+        expanded = not self.section_expanded[section]
+        self.section_expanded[section] = expanded
+
+        if expanded:
+            pack_options = {
+                "categories": {"fill": "x", "padx": 12, "pady": (4, 10)},
+                "ai": {"fill": "x"},
+                "advanced": {"fill": "x"},
+            }
+            self.section_contents[section].pack(**pack_options[section])
+            if section == "categories":
+                self.btn_none.pack(side="right", padx=(6, 0))
+                self.btn_all.pack(side="right")
+        else:
+            self.section_contents[section].pack_forget()
+            if section == "categories":
+                self.btn_all.pack_forget()
+                self.btn_none.pack_forget()
+
+        self.section_buttons[section].configure(text="▼" if expanded else "▶")
 
     def on_provider_change(self, selected_provider: str):
         cfg = PROVIDERS[selected_provider]
         self.entry_url.delete(0, "end")
         self.entry_url.insert(0, cfg["default_url"])
+
+        if selected_provider == "Ollama (Lokal)":
+            self.chk_cpu_only.grid()
+        else:
+            self.chk_cpu_only.grid_remove()
 
         if cfg["requires_key"]:
             self.lbl_key.grid(row=4, column=0, padx=12, pady=(5, 10), sticky="w")
@@ -555,6 +660,14 @@ class AnonymizerApp(ctk.CTk):
             self.entry_key.grid_forget()
 
         self.refresh_models()
+
+    def _update_timeout_display(self, value: float):
+        timeout = int(round(value))
+        if timeout == 0:
+            text = self.t()["timeout_unlimited"]
+        else:
+            text = self.t()["timeout_seconds"].format(value=timeout)
+        self.lbl_timeout_value.configure(text=text)
 
     def refresh_models(self):
         provider = self.combo_provider.get()
@@ -631,11 +744,16 @@ class AnonymizerApp(ctk.CTk):
 
         if self.current_mode == "anon":
             selected_cats = [k for k, var in self.category_vars.items() if var.get()]
-            if not selected_cats and not self.var_remove_imgs.get() and not self.var_remove_watermarks.get():
+            if (
+                not selected_cats
+                and not self.var_remove_imgs.get()
+                and not self.var_remove_watermarks.get()
+                and not self.var_remove_metadata.get()
+            ):
                 messagebox.showwarning(tr["dlg_no_sel_title"], tr["dlg_no_sel_msg"])
                 return
             if not selected_cats:
-                # Nur Bilder/Wasserzeichen aktiv -> KI überspringen und direkt anwenden
+                # Nur Dokumentoptionen aktiv -> KI überspringen und direkt anwenden
                 self.start_apply_mapping()
                 return
             # Das hat gefehlt: KI-Analyse im Hintergrund-Thread starten
@@ -692,6 +810,8 @@ class AnonymizerApp(ctk.CTk):
                 enable_thinking=self.var_thinking.get(),
                 temperature=float(self.combo_temp.get() or 0.0),
                 chunk_size=int(self.combo_chunk.get() or 3500),
+                use_cpu=self.var_use_cpu.get(),
+                timeout=int(self.slider_timeout.get()) or None,
             )
             log_path: Path = res["log_path"]
             mapping: dict[str, str] = res.get("mapping", {})
@@ -738,6 +858,7 @@ class AnonymizerApp(ctk.CTk):
                 mapping=mapping,
                 remove_images=self.var_remove_imgs.get(),
                 remove_watermarks=self.var_remove_watermarks.get(),
+                remove_metadata=self.var_remove_metadata.get(),
                 lang_code=self.lang_code,
                 cancel_event=cancel_event,
                 progress_callback=self.update_progress,

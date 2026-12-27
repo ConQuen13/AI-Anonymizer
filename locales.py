@@ -73,10 +73,15 @@ TRANSLATIONS = {
         "lbl_chunk": "Blockgröße (Zeichen):",
         "lbl_temp": "Temperatur:",
         "chk_think": "Thinking / Reasoning aktivieren (langsamer, gründlicher)",
+        "chk_cpu_only": "CPU statt GPU für Ollama verwenden",
+        "lbl_timeout": "Timeout (s, 0 = unbegrenzt):",
+        "timeout_seconds": "{value} s",
+        "timeout_unlimited": "Unbegrenzt",
         "btn_load_json": "JSON laden",
         "tbl_no_matches": "Keine Treffer gefunden.\nDu kannst über '+ Zeile hinzufügen' manuell Einträge ergänzen.",
         "status_json_loaded": "JSON geladen: {filename} ({count} Einträge)",
         "chk_watermarks": "Wasserzeichen entfernen",
+        "chk_metadata": "Metadaten entfernen (PDF/DOCX)",
         "categories": {
             "PERSON": {
                 "label": "Personennamen",
@@ -198,10 +203,15 @@ WICHTIGE REGELN:
         "lbl_chunk": "Chunk Size (Chars):",
         "lbl_temp": "Temperature:",
         "chk_think": "Enable Thinking / Reasoning (slower, deeper)",
+        "chk_cpu_only": "Use CPU instead of GPU for Ollama",
+        "lbl_timeout": "Timeout (s, 0 = unlimited):",
+        "timeout_seconds": "{value} s",
+        "timeout_unlimited": "Unlimited",
         "btn_load_json": "Load JSON",
         "tbl_no_matches": "No matches found.\nYou can add entries manually via '+ Add Row'.",
         "status_json_loaded": "JSON loaded: {filename} ({count} entries)",
         "chk_watermarks": "Remove Watermarks",
+        "chk_metadata": "Remove Metadata (PDF/DOCX)",
         "categories": {
             "PERSON": {
                 "label": "Person Names",
@@ -323,10 +333,15 @@ IMPORTANT RULES:
         "lbl_chunk": "Tamaño de bloque:",
         "lbl_temp": "Temperatura:",
         "chk_think": "Activar Thinking / Reasoning (más lento)",
+        "chk_cpu_only": "Usar CPU en lugar de GPU para Ollama",
+        "lbl_timeout": "Tiempo de espera (s, 0 = ilimitado):",
+        "timeout_seconds": "{value} s",
+        "timeout_unlimited": "Ilimitado",
         "btn_load_json": "Cargar JSON",
         "tbl_no_matches": "No se encontraron coincidencias.\nPuedes añadir entradas manualmente con '+ Añadir fila'.",
         "status_json_loaded": "JSON cargado: {filename} ({count} entradas)",
         "chk_watermarks": "Eliminar marcas de agua",
+        "chk_metadata": "Eliminar metadatos (PDF/DOCX)",
         "categories": {
             "PERSON": {
                 "label": "Nombres de personas",
@@ -448,10 +463,15 @@ REGLAS IMPORTANTES:
         "lbl_chunk": "Taille de bloc :",
         "lbl_temp": "Température :",
         "chk_think": "Activer Thinking / Reasoning (plus lent)",
+        "chk_cpu_only": "Utiliser le CPU au lieu du GPU pour Ollama",
+        "lbl_timeout": "Délai (s, 0 = illimité) :",
+        "timeout_seconds": "{value} s",
+        "timeout_unlimited": "Illimité",
         "btn_load_json": "Charger JSON",
         "tbl_no_matches": "Aucune correspondance trouvée.\nVous pouvez ajouter des entrées manuellement via '+ Ajouter une ligne'.",
         "status_json_loaded": "JSON chargé : {filename} ({count} entrées)",
         "chk_watermarks": "Supprimer les filigranes",
+        "chk_metadata": "Supprimer les métadonnées (PDF/DOCX)",
         "categories": {
             "PERSON": {
                 "label": "Noms de personnes",
