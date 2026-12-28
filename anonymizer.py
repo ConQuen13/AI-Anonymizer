@@ -455,6 +455,7 @@ def analyze_document(
     progress_callback: Optional[Callable[[float, str], None]] = None,
     use_cpu: bool = False,
     timeout: Optional[int] = 180,
+    chunk_overlap: int = 150,
 ) -> dict:
     """Analysiert das Dokument per KI und speichert eine JSON nur bei Treffern."""
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
@@ -472,6 +473,25 @@ def analyze_document(
     active_cats = enabled_categories or []
     allowed_set = set(active_cats)
     system_prompt = build_system_prompt(active_cats, lang_code, enable_thinking=enable_thinking)
+    effective_chunk_size = max(1, int(chunk_size))
+    effective_overlap = max(
+        0,
+        min(int(chunk_overlap), effective_chunk_size // 2),
+    )
+
+    def split_text_into_chunks(text: str) -> list[str]:
+        chunks = []
+        start = 0
+        while start < len(text):
+            end = min(start + effective_chunk_size, len(text))
+            chunks.append(text[start:end])
+            if end == len(text):
+                break
+            next_start = end - effective_overlap
+            if next_start <= start:
+                next_start = end
+            start = next_start
+        return chunks
 
     suffix = file_path.suffix.lower()
     log_path: Optional[Path] = None
@@ -482,17 +502,12 @@ def analyze_document(
     elif suffix == ".docx":
         doc = docx.Document(str(file_path))
         all_paragraphs = get_all_docx_paragraphs(doc)
-        chunks, current_chunk = [], ""
-        for p in all_paragraphs:
-            txt = p.text.strip()
-            if txt:
-                if len(current_chunk) + len(txt) > chunk_size:
-                    chunks.append(current_chunk)
-                    current_chunk = txt + "\n"
-                else:
-                    current_chunk += txt + "\n"
-        if current_chunk:
-            chunks.append(current_chunk)
+        document_text = "".join(
+            f"{paragraph.text.strip()}\n"
+            for paragraph in all_paragraphs
+            if paragraph.text.strip()
+        )
+        chunks = split_text_into_chunks(document_text)
 
         for idx, chunk in enumerate(chunks, 1):
             check_cancelled()
@@ -515,19 +530,26 @@ def analyze_document(
     elif suffix == ".pdf":
         doc = pymupdf.open(str(file_path))
         for page_num, page in enumerate(doc, 1):
-            check_cancelled()
-            elapsed_str = format_duration(time.perf_counter() - start_total)
-            base_msg = t["status_page"].format(idx=page_num, total=len(doc), model=model_name)
-            report((page_num - 1) / max(len(doc), 1), f"{base_msg} • {elapsed_str}")
+            page_chunks = split_text_into_chunks(page.get_text("text"))
+            if not page_chunks:
+                page_chunks = [""]
+            for chunk_idx, chunk in enumerate(page_chunks):
+                check_cancelled()
+                elapsed_str = format_duration(time.perf_counter() - start_total)
+                base_msg = t["status_page"].format(idx=page_num, total=len(doc), model=model_name)
+                progress = (
+                    page_num - 1 + chunk_idx / len(page_chunks)
+                ) / max(len(doc), 1)
+                report(progress, f"{base_msg} • {elapsed_str}")
 
-            items, dur = query_llm(
-                page.get_text("text"), provider, base_url, model_name, api_key, system_prompt, allowed_set,
-                lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
-                use_cpu=use_cpu,
-                timeout=timeout,
-            )
-            found_items.extend(items)
-            total_ai_seconds += dur
+                items, dur = query_llm(
+                    chunk, provider, base_url, model_name, api_key, system_prompt, allowed_set,
+                    lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
+                    use_cpu=use_cpu,
+                    timeout=timeout,
+                )
+                found_items.extend(items)
+                total_ai_seconds += dur
 
         check_cancelled()
         mapping = build_replacement_map(found_items)

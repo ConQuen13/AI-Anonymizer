@@ -370,7 +370,7 @@ class AnonymizerApp(ctk.CTk):
         self.adv_content = ctk.CTkFrame(self.adv_frame, fg_color="transparent")
         self.section_contents["advanced"] = self.adv_content
         self.adv_content.columnconfigure(1, weight=0, minsize=105)
-        self.adv_content.columnconfigure(3, weight=1)
+        self.adv_content.columnconfigure(3, weight=1, minsize=105)
 
         ctx_label_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
         ctx_label_cell.grid(row=1, column=0, padx=(12, 4), pady=4, sticky="w")
@@ -404,6 +404,21 @@ class AnonymizerApp(ctk.CTk):
         )
         self.combo_temp.set("0.0")
         self.combo_temp.grid(row=2, column=1, padx=(0, 8), pady=(4, 10), sticky="w")
+
+        chunk_overlap_label_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
+        chunk_overlap_label_cell.grid(row=2, column=2, padx=(4, 4), pady=(4, 10), sticky="w")
+        self.lbl_chunk_overlap = ctk.CTkLabel(chunk_overlap_label_cell, text="")
+        self.lbl_chunk_overlap.pack(side="left")
+        self._add_info_icon(
+            chunk_overlap_label_cell, "tip_chunk_overlap"
+        ).pack(side="left", padx=(4, 0))
+        self.combo_chunk_overlap = ctk.CTkComboBox(
+            self.adv_content,
+            values=["0", "100", "150", "250", "400"],
+            width=95,
+        )
+        self.combo_chunk_overlap.set("150")
+        self.combo_chunk_overlap.grid(row=2, column=3, padx=(0, 12), pady=(4, 10), sticky="w")
 
         thinking_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
         thinking_cell.grid(row=3, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
@@ -647,6 +662,7 @@ class AnonymizerApp(ctk.CTk):
         combo_settings = (
             ("num_ctx", self.combo_ctx, {"2048", "4096", "8192", "16384", "32768"}),
             ("chunk_size", self.combo_chunk, {"2000", "3500", "5000", "8000"}),
+            ("chunk_overlap", self.combo_chunk_overlap, {"0", "100", "150", "250", "400"}),
             ("temperature", self.combo_temp, {"0.0", "0.1", "0.2", "0.4"}),
         )
         for key, combo, allowed_values in combo_settings:
@@ -711,6 +727,7 @@ class AnonymizerApp(ctk.CTk):
             "model": self.combo_model.get(),
             "num_ctx": self.combo_ctx.get(),
             "chunk_size": self.combo_chunk.get(),
+            "chunk_overlap": self.combo_chunk_overlap.get(),
             "temperature": self.combo_temp.get(),
             "enable_thinking": self.var_thinking.get(),
             "use_cpu": self.var_use_cpu.get(),
@@ -936,6 +953,7 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_adv_header.configure(text=tr["adv_header"])
         self.lbl_ctx.configure(text=tr["lbl_ctx"])
         self.lbl_chunk.configure(text=tr["lbl_chunk"])
+        self.lbl_chunk_overlap.configure(text=tr["lbl_chunk_overlap"])
         self.lbl_temp.configure(text=tr["lbl_temp"])
         self.chk_think.configure(text=tr["chk_think"])
         self.chk_cpu_only.configure(text=tr["chk_cpu_only"])
@@ -1383,6 +1401,7 @@ class AnonymizerApp(ctk.CTk):
                 enable_thinking=self.var_thinking.get(),
                 temperature=float(self.combo_temp.get() or 0.0),
                 chunk_size=int(self.combo_chunk.get() or 3500),
+                chunk_overlap=int(self.combo_chunk_overlap.get() or 0),
                 use_cpu=self.var_use_cpu.get(),
                 timeout=int(self.slider_timeout.get()) or None,
             )
