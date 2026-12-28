@@ -27,7 +27,10 @@ class AnonymizerApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.lang_code = detect_system_language()
-        self.geometry("1280x880")
+        w, h = 1280, 880
+        x = (self.winfo_screenwidth() - w) // 2
+        y = max(0, (self.winfo_screenheight() - h) // 2 - 30)
+        self.geometry(f"{w}x{h}+{x}+{y}")
         self.minsize(1020, 680)
         self.resizable(True, True)
 
@@ -38,6 +41,9 @@ class AnonymizerApp(ctk.CTk):
         self.current_mode = "anon"  # "anon" oder "restore"
         self.cancel_event: threading.Event | None = None
         self.table_rows: list[tuple[ctk.CTkFrame, ctk.CTkEntry, ctk.CTkEntry]] = []
+        self._table_row_order: dict[ctk.CTkFrame, int] = {}
+        self._next_table_row_order = 0
+        self._table_sort_modes: dict[str, str] = {}
 
         # Top-Leiste mit Sprachauswahl
         top_bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -373,7 +379,7 @@ class AnonymizerApp(ctk.CTk):
         self.right_panel = ctk.CTkFrame(self.main_split)
         self.main_split.add(self.right_panel, minsize=420, stretch="always")
         self.right_panel.columnconfigure(0, weight=1)
-        self.right_panel.rowconfigure(2, weight=1)
+        self.right_panel.rowconfigure(3, weight=1)
 
         tbl_top = ctk.CTkFrame(self.right_panel, fg_color="transparent")
         tbl_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
@@ -392,9 +398,30 @@ class AnonymizerApp(ctk.CTk):
         )
         self.btn_load_json_tbl.pack(side="right", padx=(0, 6))
 
+        tbl_filter_bar = ctk.CTkFrame(self.right_panel, fg_color="transparent")
+        tbl_filter_bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 4))
+        tbl_filter_bar.columnconfigure(0, weight=1)
+
+        self.entry_tbl_filter = ctk.CTkEntry(tbl_filter_bar, placeholder_text="")
+        self.entry_tbl_filter.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self.entry_tbl_filter.bind(
+            "<KeyRelease>", lambda _event: self._apply_table_filter_and_sort()
+        )
+
+        self.lbl_tbl_sort = ctk.CTkLabel(tbl_filter_bar, text="")
+        self.lbl_tbl_sort.grid(row=0, column=1, padx=(0, 6))
+        self.combo_tbl_sort = ctk.CTkComboBox(
+            tbl_filter_bar,
+            values=[],
+            state="readonly",
+            width=180,
+            command=lambda _value: self._apply_table_filter_and_sort(),
+        )
+        self.combo_tbl_sort.grid(row=0, column=2, sticky="e")
+
         # Spaltenköpfe
         col_head = ctk.CTkFrame(self.right_panel, fg_color="transparent")
-        col_head.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 2))
+        col_head.grid(row=2, column=0, sticky="ew", padx=16, pady=(2, 2))
         col_head.columnconfigure(0, weight=3)
         col_head.columnconfigure(1, weight=2)
 
@@ -406,10 +433,13 @@ class AnonymizerApp(ctk.CTk):
 
         # Scrollbarer Tabellenkörper
         self.table_scroll = ctk.CTkScrollableFrame(self.right_panel)
-        self.table_scroll.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 8))
+        self.table_scroll.grid(row=3, column=0, sticky="nsew", padx=10, pady=(0, 8))
         self.table_scroll.columnconfigure(0, weight=1)
 
-        self.lbl_tbl_empty = ctk.CTkLabel(self.table_scroll, text="", text_color="gray", justify="center")
+        self._tbl_empty_message_key = "tbl_empty"
+        self.lbl_tbl_empty = ctk.CTkLabel(
+            self.table_scroll, text="", text_color="gray", justify="center"
+        )
         self.lbl_tbl_empty.pack(pady=40)
 
         # Schritt 2 Button direkt unter der Tabelle
@@ -423,7 +453,7 @@ class AnonymizerApp(ctk.CTk):
             hover_color="#166534",
             state="disabled",
         )
-        self.btn_apply.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 12))
+        self.btn_apply.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 12))
 
         # --- BOTTOM-LEISTE (Schritt 1 Start + Abbrechen + Fortschritt) ---
         self.bottom_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -486,32 +516,29 @@ class AnonymizerApp(ctk.CTk):
         for row_frame, _, _ in self.table_rows:
             row_frame.destroy()
         self.table_rows.clear()
-        self.lbl_tbl_empty.configure(text=self.t()["tbl_empty"])
-        self.lbl_tbl_empty.pack(pady=40)
+        self._table_row_order.clear()
+        self._next_table_row_order = 0
+        self._tbl_empty_message_key = "tbl_empty"
+        self.entry_tbl_filter.delete(0, "end")
+        self.combo_tbl_sort.set(self.t()["tbl_sort_default"])
+        self._apply_table_filter_and_sort()
         self._update_apply_button_state()
 
     def populate_table(self, mapping: dict[str, str], analyzed: bool = False):
         for row_frame, _, _ in self.table_rows:
             row_frame.destroy()
         self.table_rows.clear()
+        self._table_row_order.clear()
+        self._next_table_row_order = 0
+        self._tbl_empty_message_key = (
+            "tbl_no_matches" if analyzed and not mapping else "tbl_empty"
+        )
 
-        if not mapping:
-            empty_text = self.t()["tbl_no_matches"] if analyzed else self.t()["tbl_empty"]
-            self.lbl_tbl_empty.configure(text=empty_text)
-            self.lbl_tbl_empty.pack(pady=40)
-        else:
-            self.lbl_tbl_empty.pack_forget()
-            for orig, repl in mapping.items():
-                self.add_table_row(orig, repl, update_state=False)
+        for orig, repl in mapping.items():
+            self.add_table_row(orig, repl, update_state=False)
 
-        self.table_scroll.update_idletasks()
-        try:
-            self.table_scroll._parent_canvas.configure(
-                scrollregion=self.table_scroll._parent_canvas.bbox("all")
-            )
-            self.table_scroll._parent_canvas.yview_moveto(0.0)
-        except Exception:
-            pass
+        self._apply_table_filter_and_sort()
+        self.table_scroll._parent_canvas.yview_moveto(0.0)
         self._update_apply_button_state()
 
     def add_table_row(self, orig: str = "", repl: str = "", update_state: bool = True):
@@ -539,7 +566,10 @@ class AnonymizerApp(ctk.CTk):
         btn_del.grid(row=0, column=2)
 
         self.table_rows.append((row_frame, entry_orig, entry_repl))
+        self._table_row_order[row_frame] = self._next_table_row_order
+        self._next_table_row_order += 1
         if update_state:
+            self._apply_table_filter_and_sort()
             self._update_apply_button_state()
 
     def remove_table_row(self, row_frame: ctk.CTkFrame):
@@ -547,14 +577,62 @@ class AnonymizerApp(ctk.CTk):
             if rf == row_frame:
                 rf.destroy()
                 self.table_rows.pop(idx)
+                self._table_row_order.pop(rf, None)
                 break
-        if not self.table_rows:
-            self.lbl_tbl_empty.pack(pady=40)
+        self._apply_table_filter_and_sort()
         self._update_apply_button_state()
+
+    def _apply_table_filter_and_sort(self):
+        sort_options = {
+            self.t()["tbl_sort_default"]: "default",
+            self.t()["tbl_sort_orig_az"]: "orig_az",
+            self.t()["tbl_sort_orig_za"]: "orig_za",
+            self.t()["tbl_sort_repl_az"]: "repl_az",
+        }
+        sort_mode = sort_options.get(self.combo_tbl_sort.get(), "default")
+        self.table_rows.sort(key=lambda row: self._table_row_order[row[0]])
+
+        sort_keys = {
+            "orig_az": (lambda row: row[1].get().casefold(), False),
+            "orig_za": (lambda row: row[1].get().casefold(), True),
+            "repl_az": (lambda row: row[2].get().casefold(), False),
+        }
+        if sort_mode in sort_keys:
+            sort_key, reverse = sort_keys[sort_mode]
+            self.table_rows.sort(key=sort_key, reverse=reverse)
+
+        search_term = self.entry_tbl_filter.get().casefold()
+        visible_rows = []
+        for row_frame, entry_orig, entry_repl in self.table_rows:
+            row_frame.pack_forget()
+            if (
+                not search_term
+                or search_term in entry_orig.get().casefold()
+                or search_term in entry_repl.get().casefold()
+            ):
+                visible_rows.append(row_frame)
+                row_frame.pack(fill="x", pady=2)
+
+        if not self.table_rows:
+            self.lbl_tbl_empty.configure(text=self.t()[self._tbl_empty_message_key])
+            self.lbl_tbl_empty.pack(pady=40)
+        elif not visible_rows:
+            self.lbl_tbl_empty.configure(text=self.t()["tbl_filter_no_results"])
+            self.lbl_tbl_empty.pack(pady=40)
+        else:
+            self.lbl_tbl_empty.pack_forget()
+
+        self.table_scroll.update_idletasks()
+        self.table_scroll._parent_canvas.configure(
+            scrollregion=self.table_scroll._parent_canvas.bbox("all")
+        )
 
     def collect_table_mapping(self) -> dict[str, str]:
         mapping: dict[str, str] = {}
-        for _, entry_orig, entry_repl in self.table_rows:
+        rows_in_insertion_order = sorted(
+            self.table_rows, key=lambda row: self._table_row_order[row[0]]
+        )
+        for _, entry_orig, entry_repl in rows_in_insertion_order:
             orig = entry_orig.get().strip()
             repl = entry_repl.get().strip()
             if orig and repl:
@@ -621,8 +699,29 @@ class AnonymizerApp(ctk.CTk):
         self.btn_add_row.configure(text=tr["btn_add_row"])
         self.lbl_col_orig.configure(text=tr["tbl_col_orig"])
         self.lbl_col_repl.configure(text=tr["tbl_col_repl"])
-        self.lbl_tbl_empty.configure(text=tr["tbl_empty"])
+        self.entry_tbl_filter.configure(placeholder_text=tr["tbl_filter_placeholder"])
+        self.lbl_tbl_sort.configure(text=tr["tbl_sort_label"])
+        selected_sort_mode = self._table_sort_modes.get(
+            self.combo_tbl_sort.get(), "default"
+        )
+        sort_options = (
+            (tr["tbl_sort_default"], "default"),
+            (tr["tbl_sort_orig_az"], "orig_az"),
+            (tr["tbl_sort_orig_za"], "orig_za"),
+            (tr["tbl_sort_repl_az"], "repl_az"),
+        )
+        self._table_sort_modes = {
+            label: mode for label, mode in sort_options
+        }
+        self.combo_tbl_sort.configure(values=list(self._table_sort_modes))
+        self.combo_tbl_sort.set(
+            next(
+                label for label, mode in sort_options
+                if mode == selected_sort_mode
+            )
+        )
         self.btn_apply.configure(text=tr["btn_apply"])
+        self._apply_table_filter_and_sort()
 
         self.lbl_restore_title.configure(text=tr["restore_title"])
         self.lbl_restore_text.configure(text=tr["restore_text"])
