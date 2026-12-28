@@ -688,6 +688,7 @@ def apply_anonymization(
     progress_callback: Optional[Callable[[float, str], None]] = None,
     remove_metadata: bool = False,
     images_to_remove: set[str] | None = None,
+    redaction_style: str = "black_white",
 ) -> dict:
     """Wendet Ersetzungen und Dokumentoptionen an; JSON wird nur bei Ersetzungen gespeichert."""
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
@@ -732,6 +733,20 @@ def apply_anonymization(
     elif suffix == ".pdf":
         check_cancelled()
         report(0.4, t["status_apply_pdf"])
+        redaction_styles = {
+            "black_white": ((0, 0, 0), (1, 1, 1), True),
+            "white_black": ((1, 1, 1), (0, 0, 0), True),
+            "black_only": ((0, 0, 0), None, False),
+        }
+        try:
+            (
+                redaction_fill,
+                redaction_text_color,
+                show_redaction_text,
+            ) = redaction_styles[redaction_style]
+        except KeyError:
+            raise ValueError(f"Unsupported PDF redaction style: {redaction_style}") from None
+
         doc = pymupdf.open(str(file_path))
         selected_xrefs = (
             {
@@ -755,13 +770,23 @@ def apply_anonymization(
                     # Hohe Boxen sind fast immer diagonaler Wasserzeichen-Text.
                     if rect.height > 40 or (rect.width * rect.height) > page_area * 0.15:
                         continue
-                    page.add_redact_annot(rect, text=placeholder, fill=(0, 0, 0), text_color=(1, 1, 1))
+                    page.add_redact_annot(
+                        rect,
+                        text=placeholder if show_redaction_text else None,
+                        fill=redaction_fill,
+                        text_color=redaction_text_color,
+                    )
             if remove_images:
                 for img_info in page.get_images(full=True):
                     if selected_xrefs is not None and str(img_info[0]) not in selected_xrefs:
                         continue
                     for img_rect in page.get_image_rects(img_info[0]):
-                        page.add_redact_annot(img_rect, text="[BILD/STEMPEL]", fill=(0, 0, 0), text_color=(1, 1, 1))
+                        page.add_redact_annot(
+                            img_rect,
+                            text="[BILD/STEMPEL]" if show_redaction_text else None,
+                            fill=redaction_fill,
+                            text_color=redaction_text_color,
+                        )
             page.apply_redactions()
 
         if remove_metadata:

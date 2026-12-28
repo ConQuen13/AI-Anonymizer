@@ -91,7 +91,12 @@ class AnonymizerApp(ctk.CTk):
 
         self.left_scroll = ctk.CTkScrollableFrame(self.left_panel, fg_color="transparent")
         self.left_scroll.pack(fill="both", expand=True)
-        self.section_expanded = {"categories": True, "ai": True, "advanced": False}
+        self.section_expanded = {
+            "categories": True,
+            "ai": True,
+            "advanced": False,
+            "redaction": False,
+        }
         self.section_buttons: dict[str, ctk.CTkButton] = {}
         self.section_contents: dict[str, ctk.CTkFrame] = {}
 
@@ -320,6 +325,42 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_timeout_value = ctk.CTkLabel(self.adv_content, text="")
         self.lbl_timeout_value.grid(row=4, column=3, padx=(0, 12), pady=(0, 10), sticky="e")
         self._update_timeout_display(180)
+
+        # 3c. PDF-Schwärzungsstil
+        self.redaction_frame = ctk.CTkFrame(self.left_scroll)
+        self.redaction_frame.pack(fill="x", padx=4, pady=5)
+
+        redaction_header = ctk.CTkFrame(self.redaction_frame, fg_color="transparent")
+        redaction_header.pack(fill="x", padx=12, pady=(8, 4))
+        self.section_buttons["redaction"] = ctk.CTkButton(
+            redaction_header,
+            text="▶",
+            width=24,
+            height=24,
+            command=lambda: self._toggle_section("redaction"),
+        )
+        self.section_buttons["redaction"].pack(side="left", padx=(0, 6))
+        self.lbl_redaction_header = ctk.CTkLabel(
+            redaction_header, text="", font=ctk.CTkFont(weight="bold")
+        )
+        self.lbl_redaction_header.pack(side="left")
+
+        self.redaction_content = ctk.CTkFrame(self.redaction_frame, fg_color="transparent")
+        self.section_contents["redaction"] = self.redaction_content
+        self.lbl_redaction_style = ctk.CTkLabel(self.redaction_content, text="")
+        self.lbl_redaction_style.grid(row=0, column=0, padx=12, pady=(4, 6), sticky="w")
+
+        self.var_redaction_style = ctk.StringVar(value="black_white")
+        self.redaction_style_buttons: dict[str, ctk.CTkRadioButton] = {}
+        for row, style in enumerate(("black_white", "white_black", "black_only"), 1):
+            radio = ctk.CTkRadioButton(
+                self.redaction_content,
+                text="",
+                variable=self.var_redaction_style,
+                value=style,
+            )
+            radio.grid(row=row, column=0, padx=12, pady=4, sticky="w")
+            self.redaction_style_buttons[style] = radio
 
         # 4. Hinweis-Box für De-Anonymisierung
         self.restore_info_frame = ctk.CTkFrame(self.left_scroll)
@@ -570,6 +611,10 @@ class AnonymizerApp(ctk.CTk):
         self.chk_think.configure(text=tr["chk_think"])
         self.chk_cpu_only.configure(text=tr["chk_cpu_only"])
         self.lbl_timeout.configure(text=tr["lbl_timeout"])
+        self.lbl_redaction_header.configure(text=tr["redaction_header"])
+        self.lbl_redaction_style.configure(text=tr["lbl_redaction_style"])
+        for style, button in self.redaction_style_buttons.items():
+            button.configure(text=tr[f"redaction_style_{style}"])
         self._update_timeout_display(self.slider_timeout.get())
 
         self.lbl_tbl_header.configure(text=tr["tbl_header"])
@@ -599,12 +644,14 @@ class AnonymizerApp(ctk.CTk):
             self.cat_frame.pack(fill="x", padx=4, pady=5)
             self.ai_frame.pack(fill="x", padx=4, pady=5)
             self.adv_frame.pack(fill="x", padx=4, pady=5)
+            self.redaction_frame.pack(fill="x", padx=4, pady=5)
             if str(self.right_panel) not in self.main_split.panes():
                 self.main_split.add(self.right_panel, minsize=420, stretch="always")
         else:
             self.cat_frame.pack_forget()
             self.ai_frame.pack_forget()
             self.adv_frame.pack_forget()
+            self.redaction_frame.pack_forget()
             if str(self.right_panel) in self.main_split.panes():
                 self.main_split.forget(self.right_panel)
             self.row_json.pack(fill="x", padx=12, pady=(0, 8))
@@ -776,6 +823,7 @@ class AnonymizerApp(ctk.CTk):
                 "categories": {"fill": "x", "padx": 12, "pady": (4, 10)},
                 "ai": {"fill": "x"},
                 "advanced": {"fill": "x"},
+                "redaction": {"fill": "x"},
             }
             self.section_contents[section].pack(**pack_options[section])
             if section == "categories":
@@ -1012,6 +1060,7 @@ class AnonymizerApp(ctk.CTk):
                 lang_code=self.lang_code,
                 cancel_event=cancel_event,
                 progress_callback=self.update_progress,
+                redaction_style=self.var_redaction_style.get(),
             )
 
             msg = tr["dlg_done_anon"].format(
