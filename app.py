@@ -1,16 +1,19 @@
 import json
 import os
 import threading
+from io import BytesIO
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
+from PIL import Image
 from anonymizer import (
     PROVIDERS,
     OperationCancelled,
     analyze_document,
     apply_anonymization,
     deanonymize_document,
+    extract_document_images,
     fetch_available_models,
 )
 from locales import LANGUAGES, TRANSLATIONS, detect_system_language
@@ -30,6 +33,8 @@ class AnonymizerApp(ctk.CTk):
 
         self.selected_file: Path | None = None
         self.selected_json: Path | None = None
+        self.selected_images_to_remove: set[str] | None = None
+        self.processing_busy = False
         self.current_mode = "anon"  # "anon" oder "restore"
         self.cancel_event: threading.Event | None = None
         self.table_rows: list[tuple[ctk.CTkFrame, ctk.CTkEntry, ctk.CTkEntry]] = []
@@ -167,9 +172,19 @@ class AnonymizerApp(ctk.CTk):
             grid_frame, text="", variable=self.var_remove_imgs,
             command=self._on_document_options_change,
         )
-        self.chk_imgs.grid(row=next_idx // 2, column=next_idx % 2, padx=4, pady=4, sticky="w")
+        image_row = next_idx // 2 + 1
+        self.chk_imgs.grid(row=image_row, column=0, padx=4, pady=4, sticky="w")
+        self.btn_select_images = ctk.CTkButton(
+            grid_frame,
+            text="",
+            width=120,
+            height=28,
+            command=self.open_image_selection,
+            state="disabled",
+        )
+        self.btn_select_images.grid(row=image_row, column=1, padx=4, pady=4, sticky="w")
 
-        next_idx += 1
+        next_idx = (image_row + 1) * 2
         self.var_remove_watermarks = ctk.BooleanVar(value=False)
         self.chk_watermarks = ctk.CTkCheckBox(
             grid_frame, text="", variable=self.var_remove_watermarks,
@@ -397,6 +412,7 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_status.pack()
 
         self.apply_language()
+        self._update_image_selection_button_state()
         self.refresh_models()
         self.after(100, lambda: self.main_split.sash_place(0, 560, 0))
 
@@ -534,6 +550,7 @@ class AnonymizerApp(ctk.CTk):
         self.btn_all.configure(text=tr["btn_all"])
         self.btn_none.configure(text=tr["btn_none"])
         self.chk_imgs.configure(text=tr["chk_imgs"])
+        self.btn_select_images.configure(text=tr["btn_select_images"])
         self.chk_watermarks.configure(text=tr["chk_watermarks"])
         self.chk_metadata.configure(text=tr["chk_metadata"])
 
@@ -595,6 +612,109 @@ class AnonymizerApp(ctk.CTk):
 
         self._update_start_button_state()
         self._update_apply_button_state()
+        self._update_image_selection_button_state()
+
+    def open_image_selection(self):
+        if self.selected_file is None:
+            return
+        tr = self.t()
+        try:
+            images = extract_document_images(self.selected_file)
+        except Exception as e:
+            messagebox.showerror(tr["dlg_err_title"], tr["dlg_err_msg"].format(err=str(e)))
+            return
+        if not images:
+            messagebox.showinfo(tr["image_gallery_title"], tr["no_images_found"])
+            return
+
+        try:
+            thumbnails = []
+            for image in images:
+                with Image.open(BytesIO(image["bytes"])) as source_image:
+                    source_image.load()
+                    thumbnail = source_image.copy()
+                thumbnail.thumbnail((120, 120), Image.Resampling.LANCZOS)
+                thumbnail = thumbnail.convert("RGBA")
+                thumbnails.append((image, ctk.CTkImage(
+                    light_image=thumbnail,
+                    dark_image=thumbnail,
+                    size=thumbnail.size,
+                )))
+        except Exception as e:
+            messagebox.showerror(tr["dlg_err_title"], tr["dlg_err_msg"].format(err=str(e)))
+            return
+
+        window = ctk.CTkToplevel(self)
+        window.title(tr["image_gallery_title"])
+        window.geometry("760x620")
+        window.minsize(540, 420)
+        window.transient(self)
+
+        content = ctk.CTkFrame(window, fg_color="transparent")
+        content.pack(fill="both", expand=True, padx=12, pady=12)
+
+        toolbar = ctk.CTkFrame(content, fg_color="transparent")
+        toolbar.pack(fill="x", pady=(0, 8))
+
+        selection_vars: dict[str, ctk.BooleanVar] = {}
+        window._gallery_images = [thumbnail for _, thumbnail in thumbnails]
+
+        def set_all_selected(value: bool):
+            for selection_var in selection_vars.values():
+                selection_var.set(value)
+
+        ctk.CTkButton(
+            toolbar,
+            text=tr["image_select_all"],
+            command=lambda: set_all_selected(True),
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            toolbar,
+            text=tr["image_select_none"],
+            command=lambda: set_all_selected(False),
+        ).pack(side="left")
+
+        gallery = ctk.CTkScrollableFrame(content)
+        gallery.pack(fill="both", expand=True, pady=(0, 8))
+        for column in range(3):
+            gallery.grid_columnconfigure(column, weight=1)
+
+        for index, (image, thumbnail) in enumerate(thumbnails):
+            card = ctk.CTkFrame(gallery)
+            card.grid(row=index // 3, column=index % 3, padx=6, pady=6, sticky="nsew")
+
+            ctk.CTkLabel(card, text="", image=thumbnail).pack(padx=8, pady=(8, 4))
+            ctk.CTkLabel(
+                card,
+                text=image["label"],
+                wraplength=190,
+                justify="center",
+            ).pack(fill="x", padx=6, pady=4)
+
+            selected_before = self.selected_images_to_remove
+            selection_var = ctk.BooleanVar(
+                value=selected_before is None or image["id"] in selected_before
+            )
+            selection_vars[image["id"]] = selection_var
+            ctk.CTkCheckBox(
+                card,
+                text=tr["image_delete"],
+                variable=selection_var,
+            ).pack(padx=6, pady=(4, 8))
+
+        def apply_image_selection():
+            self.selected_images_to_remove = {
+                image_id for image_id, selection_var in selection_vars.items()
+                if selection_var.get()
+            }
+            window.destroy()
+
+        ctk.CTkButton(
+            content,
+            text=tr["image_apply"],
+            command=apply_image_selection,
+        ).pack(fill="x")
+        window.grab_set()
 
     def _update_start_button_state(self):
         if self.current_mode == "anon":
@@ -632,10 +752,20 @@ class AnonymizerApp(ctk.CTk):
         self.var_remove_metadata.set(state)
         self._update_start_button_state()
         self._update_apply_button_state()
+        self._update_image_selection_button_state()
 
     def _on_document_options_change(self):
         self._update_start_button_state()
         self._update_apply_button_state()
+        self._update_image_selection_button_state()
+
+    def _update_image_selection_button_state(self):
+        enabled = (
+            self.selected_file is not None
+            and self.var_remove_imgs.get()
+            and not self.processing_busy
+        )
+        self.btn_select_images.configure(state="normal" if enabled else "disabled")
 
     def _toggle_section(self, section: str):
         expanded = not self.section_expanded[section]
@@ -714,6 +844,7 @@ class AnonymizerApp(ctk.CTk):
         if path:
             chosen = Path(path)
             self.selected_file = chosen
+            self.selected_images_to_remove = None
             self.lbl_file.configure(text=chosen.name)
             self.lbl_status.configure(text=tr["status_ready_start"], text_color="gray")
             self.progress.set(0)
@@ -735,6 +866,7 @@ class AnonymizerApp(ctk.CTk):
 
             self._update_start_button_state()
             self._update_apply_button_state()
+            self._update_image_selection_button_state()
 
     def select_json(self):
         path = filedialog.askopenfilename(
@@ -874,6 +1006,7 @@ class AnonymizerApp(ctk.CTk):
                 file_path=self.selected_file,
                 mapping=mapping,
                 remove_images=self.var_remove_imgs.get(),
+                images_to_remove=self.selected_images_to_remove,
                 remove_watermarks=self.var_remove_watermarks.get(),
                 remove_metadata=self.var_remove_metadata.get(),
                 lang_code=self.lang_code,
@@ -938,6 +1071,7 @@ class AnonymizerApp(ctk.CTk):
             os.startfile(out_path.parent)
 
     def _set_buttons_busy(self, busy: bool):
+        self.processing_busy = busy
         state = "disabled" if busy else "normal"
         self.btn_browse.configure(state=state)
         self.btn_browse_json.configure(state=state)
@@ -945,6 +1079,7 @@ class AnonymizerApp(ctk.CTk):
         self.mode_switch.configure(state=state)
         self.combo_lang.configure(state="disabled" if busy else "readonly")
         self.btn_load_json_tbl.configure(state=state)
+        self._update_image_selection_button_state()
         if busy:
             self.btn_start.configure(state="disabled")
             self.btn_apply.configure(state="disabled")

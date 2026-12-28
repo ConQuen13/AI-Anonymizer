@@ -2,6 +2,7 @@ import json
 import re
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Callable, Optional
 import docx
@@ -39,6 +40,75 @@ PROVIDERS = {
         "fallback_models": ["qwen/qwen-2.5-72b-instruct", "openai/gpt-4o-mini"],
     },
 }
+
+
+def extract_document_images(file_path: Path) -> list[dict]:
+    suffix = file_path.suffix.lower()
+    if suffix == ".pdf":
+        doc = pymupdf.open(str(file_path))
+        try:
+            images = []
+            tolerance = 2
+            for page_number, page in enumerate(doc, 1):
+                groups: list[dict] = []
+                for image_info in page.get_images(full=True):
+                    xref = int(image_info[0])
+                    if xref <= 0:
+                        continue
+                    for image_rect in page.get_image_rects(xref):
+                        rect = pymupdf.Rect(image_rect)
+                        matching_groups = [
+                            group for group in groups
+                            if (
+                                rect.x0 <= group["rect"].x1 + tolerance
+                                and rect.x1 >= group["rect"].x0 - tolerance
+                                and rect.y0 <= group["rect"].y1 + tolerance
+                                and rect.y1 >= group["rect"].y0 - tolerance
+                            )
+                        ]
+                        if not matching_groups:
+                            groups.append({"rect": rect, "xrefs": {str(xref)}})
+                            continue
+
+                        group = matching_groups[0]
+                        group["rect"].include_rect(rect)
+                        group["xrefs"].add(str(xref))
+                        for other_group in matching_groups[1:]:
+                            group["rect"].include_rect(other_group["rect"])
+                            group["xrefs"].update(other_group["xrefs"])
+                            groups.remove(other_group)
+
+                for group in groups:
+                    sorted_xrefs = sorted(group["xrefs"], key=int)
+                    pix = page.get_pixmap(
+                        clip=group["rect"],
+                        dpi=150,
+                        alpha=False,
+                    )
+                    images.append({
+                        "id": ",".join(sorted_xrefs),
+                        "bytes": pix.tobytes("png"),
+                        "label": f"Seite {page_number} ({len(sorted_xrefs)}x)",
+                        "pages": [page_number],
+                    })
+            return images
+        finally:
+            doc.close()
+
+    if suffix == ".docx":
+        with zipfile.ZipFile(file_path, "r") as archive:
+            return [
+                {
+                    "id": name.rsplit("/", 1)[-1],
+                    "bytes": archive.read(name),
+                    "label": name.rsplit("/", 1)[-1],
+                    "pages": [],
+                }
+                for name in archive.namelist()
+                if name.startswith("word/media/") and not name.endswith("/")
+            ]
+
+    raise ValueError("Only .docx and .pdf files are supported.")
 
 
 class OperationCancelled(Exception):
@@ -196,13 +266,49 @@ def get_all_docx_paragraphs(doc) -> list[Paragraph]:
     return paragraphs
 
 
-def remove_docx_images(doc) -> int:
+def remove_docx_images(doc, images_to_remove: set[str] | None = None) -> int:
     removed = 0
-    for tag in ("w:drawing", "w:pict"):
-        for elem in list(doc.element.body.iter(qn(tag))):
-            if elem.getparent() is not None:
-                elem.getparent().remove(elem)
+    if images_to_remove is None:
+        for tag in ("w:drawing", "w:pict"):
+            for elem in list(doc.element.body.iter(qn(tag))):
+                if elem.getparent() is not None:
+                    elem.getparent().remove(elem)
+                    removed += 1
+        return removed
+
+    relationship_attributes = {qn("r:embed"), qn("r:id")}
+    for part in list(doc.part.package.parts):
+        matching_relationships = {
+            rel_id
+            for rel_id, relationship in part.rels.items()
+            if not relationship.is_external
+            and str(relationship.target_part.partname).rsplit("/", 1)[-1] in images_to_remove
+            and str(relationship.target_part.partname).startswith("/word/media/")
+        }
+        if not matching_relationships:
+            continue
+
+        root = getattr(part, "_element", None)
+        if root is None:
+            continue
+        for element in list(root.iter()):
+            if element.tag not in {qn("w:drawing"), qn("w:pict")}:
+                continue
+            referenced_relationships = {
+                value
+                for descendant in element.iter()
+                for attribute, value in descendant.attrib.items()
+                if attribute in relationship_attributes
+            }
+            if referenced_relationships.isdisjoint(matching_relationships):
+                continue
+            parent = element.getparent()
+            if parent is not None:
+                parent.remove(element)
                 removed += 1
+
+        for rel_id in matching_relationships:
+            part.drop_rel(rel_id)
     return removed
 
 
@@ -581,6 +687,7 @@ def apply_anonymization(
     cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[float, str], None]] = None,
     remove_metadata: bool = False,
+    images_to_remove: set[str] | None = None,
 ) -> dict:
     """Wendet Ersetzungen und Dokumentoptionen an; JSON wird nur bei Ersetzungen gespeichert."""
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
@@ -608,7 +715,7 @@ def apply_anonymization(
         for p in all_paragraphs:
             replace_in_paragraph(p, mapping)
         if remove_images:
-            remove_docx_images(doc)
+            remove_docx_images(doc, images_to_remove)
         if remove_watermarks:
             remove_docx_watermarks(doc)
         if remove_metadata:
@@ -626,6 +733,16 @@ def apply_anonymization(
         check_cancelled()
         report(0.4, t["status_apply_pdf"])
         doc = pymupdf.open(str(file_path))
+        selected_xrefs = (
+            {
+                xref.strip()
+                for image_id in images_to_remove
+                for xref in image_id.split(",")
+                if xref.strip()
+            }
+            if images_to_remove is not None
+            else None
+        )
         if remove_watermarks:
             remove_pdf_watermarks(doc)
         for page in doc:
@@ -641,6 +758,8 @@ def apply_anonymization(
                     page.add_redact_annot(rect, text=placeholder, fill=(0, 0, 0), text_color=(1, 1, 1))
             if remove_images:
                 for img_info in page.get_images(full=True):
+                    if selected_xrefs is not None and str(img_info[0]) not in selected_xrefs:
+                        continue
                     for img_rect in page.get_image_rects(img_info[0]):
                         page.add_redact_annot(img_rect, text="[BILD/STEMPEL]", fill=(0, 0, 0), text_color=(1, 1, 1))
             page.apply_redactions()
