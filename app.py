@@ -3,6 +3,7 @@ import os
 import threading
 from io import BytesIO
 from pathlib import Path
+from typing import Callable
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
@@ -19,8 +20,95 @@ from anonymizer import (
 from locales import LANGUAGES, TRANSLATIONS, detect_system_language
 
 
+CONFIG_PATH = Path(__file__).with_name("config.json")
+
 ctk.set_appearance_mode("System")
 ctk.set_default_color_theme("blue")
+
+
+class CTkToolTip:
+    def __init__(
+        self,
+        widget: tk.Widget,
+        text_getter: Callable[[], str],
+        delay: int = 400,
+    ):
+        self.widget = widget
+        self.text_getter = text_getter
+        self.delay = delay
+        self._after_id = None
+        self._window = None
+        self._label = None
+        widget.bind("<Enter>", self._schedule_show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule_show(self, _event=None):
+        self._cancel_scheduled_show()
+        self._after_id = self.widget.after(self.delay, self._show)
+
+    def _cancel_scheduled_show(self):
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+
+    def _show(self):
+        self._after_id = None
+        if not self.widget.winfo_exists():
+            return
+
+        text = self.text_getter()
+        if not text:
+            return
+
+        dark_mode = ctk.get_appearance_mode() == "Dark"
+        background = "#2b2b2b" if dark_mode else "#f2f2f2"
+        foreground = "#f2f2f2" if dark_mode else "#202020"
+        border = "#555555" if dark_mode else "#c8c8c8"
+
+        self._window = tk.Toplevel(self.widget.winfo_toplevel())
+        self._window.wm_overrideredirect(True)
+        self._window.attributes("-topmost", True)
+
+        frame = tk.Frame(
+            self._window,
+            bg=background,
+            highlightbackground=border,
+            highlightthickness=1,
+        )
+        frame.pack(fill="both", expand=True)
+        self._label = tk.Label(
+            frame,
+            text=text,
+            bg=background,
+            fg=foreground,
+            justify="left",
+            wraplength=280,
+            padx=8,
+            pady=6,
+            font=("Segoe UI", 9),
+        )
+        self._label.pack()
+
+        self._window.update_idletasks()
+        x = self.widget.winfo_pointerx() + 14
+        y = self.widget.winfo_pointery() + 16
+        self._window.geometry(f"+{x}+{y}")
+
+    def refresh_text(self):
+        if self._window is not None and self._label is not None:
+            self._label.configure(text=self.text_getter())
+            self._window.update_idletasks()
+
+    def _hide(self, _event=None):
+        self._cancel_scheduled_show()
+        if self._window is not None:
+            self._window.destroy()
+            self._window = None
+            self._label = None
 
 
 class AnonymizerApp(ctk.CTk):
@@ -44,6 +132,7 @@ class AnonymizerApp(ctk.CTk):
         self._table_row_order: dict[ctk.CTkFrame, int] = {}
         self._next_table_row_order = 0
         self._table_sort_modes: dict[str, str] = {}
+        self._tooltips: list[CTkToolTip] = []
 
         # Top-Leiste mit Sprachauswahl
         top_bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -280,45 +369,61 @@ class AnonymizerApp(ctk.CTk):
 
         self.adv_content = ctk.CTkFrame(self.adv_frame, fg_color="transparent")
         self.section_contents["advanced"] = self.adv_content
-        self.adv_content.columnconfigure(1, weight=1)
+        self.adv_content.columnconfigure(1, weight=0, minsize=105)
         self.adv_content.columnconfigure(3, weight=1)
 
-        self.lbl_ctx = ctk.CTkLabel(self.adv_content, text="")
-        self.lbl_ctx.grid(row=1, column=0, padx=(12, 4), pady=4, sticky="w")
+        ctx_label_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
+        ctx_label_cell.grid(row=1, column=0, padx=(12, 4), pady=4, sticky="w")
+        self.lbl_ctx = ctk.CTkLabel(ctx_label_cell, text="")
+        self.lbl_ctx.pack(side="left")
+        self._add_info_icon(ctx_label_cell, "tip_ctx").pack(side="left", padx=(4, 0))
         self.combo_ctx = ctk.CTkComboBox(
             self.adv_content, values=["2048", "4096", "8192", "16384", "32768"], width=95
         )
         self.combo_ctx.set("4096")
         self.combo_ctx.grid(row=1, column=1, padx=(0, 8), pady=4, sticky="w")
 
-        self.lbl_chunk = ctk.CTkLabel(self.adv_content, text="")
-        self.lbl_chunk.grid(row=1, column=2, padx=(4, 4), pady=4, sticky="w")
+        chunk_label_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
+        chunk_label_cell.grid(row=1, column=2, padx=(4, 4), pady=4, sticky="w")
+        self.lbl_chunk = ctk.CTkLabel(chunk_label_cell, text="")
+        self.lbl_chunk.pack(side="left")
+        self._add_info_icon(chunk_label_cell, "tip_chunk").pack(side="left", padx=(4, 0))
         self.combo_chunk = ctk.CTkComboBox(
             self.adv_content, values=["2000", "3500", "5000", "8000"], width=95
         )
         self.combo_chunk.set("3500")
         self.combo_chunk.grid(row=1, column=3, padx=(0, 12), pady=4, sticky="w")
 
-        self.lbl_temp = ctk.CTkLabel(self.adv_content, text="")
-        self.lbl_temp.grid(row=2, column=0, padx=(12, 4), pady=(4, 10), sticky="w")
+        temp_label_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
+        temp_label_cell.grid(row=2, column=0, padx=(12, 4), pady=(4, 10), sticky="w")
+        self.lbl_temp = ctk.CTkLabel(temp_label_cell, text="")
+        self.lbl_temp.pack(side="left")
+        self._add_info_icon(temp_label_cell, "tip_temp").pack(side="left", padx=(4, 0))
         self.combo_temp = ctk.CTkComboBox(
             self.adv_content, values=["0.0", "0.1", "0.2", "0.4"], width=95
         )
         self.combo_temp.set("0.0")
         self.combo_temp.grid(row=2, column=1, padx=(0, 8), pady=(4, 10), sticky="w")
 
+        thinking_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
+        thinking_cell.grid(row=3, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
         self.var_thinking = ctk.BooleanVar(value=False)
-        self.chk_think = ctk.CTkCheckBox(self.adv_content, text="", variable=self.var_thinking)
-        self.chk_think.grid(row=2, column=2, columnspan=2, padx=(4, 12), pady=(4, 10), sticky="w")
+        self.chk_think = ctk.CTkCheckBox(thinking_cell, text="", variable=self.var_thinking)
+        self.chk_think.pack(side="left")
+        self._add_info_icon(thinking_cell, "tip_think").pack(side="left", padx=(4, 0))
 
+        self.cpu_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
+        self.cpu_cell.grid(row=4, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
         self.var_use_cpu = ctk.BooleanVar(value=False)
-        self.chk_cpu_only = ctk.CTkSwitch(
-            self.adv_content, text="", variable=self.var_use_cpu
-        )
-        self.chk_cpu_only.grid(row=3, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
+        self.chk_cpu_only = ctk.CTkSwitch(self.cpu_cell, text="", variable=self.var_use_cpu)
+        self.chk_cpu_only.pack(side="left")
+        self._add_info_icon(self.cpu_cell, "tip_cpu").pack(side="left", padx=(4, 0))
 
-        self.lbl_timeout = ctk.CTkLabel(self.adv_content, text="")
-        self.lbl_timeout.grid(row=4, column=0, padx=(12, 4), pady=(0, 10), sticky="w")
+        timeout_label_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
+        timeout_label_cell.grid(row=5, column=0, padx=(12, 4), pady=(0, 10), sticky="w")
+        self.lbl_timeout = ctk.CTkLabel(timeout_label_cell, text="")
+        self.lbl_timeout.pack(side="left")
+        self._add_info_icon(timeout_label_cell, "tip_timeout").pack(side="left", padx=(4, 0))
         self.slider_timeout = ctk.CTkSlider(
             self.adv_content,
             from_=0,
@@ -327,9 +432,9 @@ class AnonymizerApp(ctk.CTk):
             command=self._update_timeout_display,
         )
         self.slider_timeout.set(180)
-        self.slider_timeout.grid(row=4, column=1, columnspan=2, padx=(0, 8), pady=(0, 10), sticky="ew")
+        self.slider_timeout.grid(row=5, column=1, columnspan=2, padx=(0, 8), pady=(0, 10), sticky="ew")
         self.lbl_timeout_value = ctk.CTkLabel(self.adv_content, text="")
-        self.lbl_timeout_value.grid(row=4, column=3, padx=(0, 12), pady=(0, 10), sticky="e")
+        self.lbl_timeout_value.grid(row=5, column=3, padx=(0, 12), pady=(0, 10), sticky="e")
         self._update_timeout_display(180)
 
         # 3c. PDF-Schwärzungsstil
@@ -484,10 +589,156 @@ class AnonymizerApp(ctk.CTk):
 
         self.apply_language()
         self._update_image_selection_button_state()
-        self.refresh_models()
+        self._load_settings()
         self.after(100, lambda: self.main_split.sash_place(0, 560, 0))
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # --- TABELLEN-HILFSMETHODEN ---
+    def _load_settings(self):
+        settings = {}
+        try:
+            if CONFIG_PATH.exists():
+                loaded_settings = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                if isinstance(loaded_settings, dict):
+                    settings = loaded_settings
+                else:
+                    raise ValueError("config.json must contain a JSON object.")
+        except (OSError, UnicodeError, ValueError) as exc:
+            messagebox.showwarning(
+                self.t()["dlg_err_title"],
+                self.t()["dlg_err_msg"].format(err=f"config.json: {exc}"),
+            )
+
+        supported_languages = set(LANGUAGES.values())
+        configured_language = settings.get("lang_code")
+        if isinstance(configured_language, str) and configured_language in supported_languages:
+            self.lang_code = configured_language
+        language_name = next(
+            (name for name, code in LANGUAGES.items() if code == self.lang_code),
+            "Deutsch",
+        )
+        self.combo_lang.set(language_name)
+        self.apply_language()
+
+        provider = settings.get("provider")
+        if not isinstance(provider, str) or provider not in PROVIDERS:
+            provider = self.combo_provider.get()
+        self.combo_provider.set(provider)
+
+        configured_url = settings.get("base_url")
+        base_url = (
+            configured_url.strip()
+            if isinstance(configured_url, str) and configured_url.strip()
+            else PROVIDERS[provider]["default_url"]
+        )
+        self.entry_url.delete(0, "end")
+        self.entry_url.insert(0, base_url)
+
+        model = settings.get("model")
+        preferred_model = model.strip() if isinstance(model, str) and model.strip() else None
+        if preferred_model:
+            self.combo_model.set(preferred_model)
+        self.on_provider_change(
+            provider,
+            preserve_settings=True,
+            preferred_model=preferred_model,
+        )
+
+        combo_settings = (
+            ("num_ctx", self.combo_ctx, {"2048", "4096", "8192", "16384", "32768"}),
+            ("chunk_size", self.combo_chunk, {"2000", "3500", "5000", "8000"}),
+            ("temperature", self.combo_temp, {"0.0", "0.1", "0.2", "0.4"}),
+        )
+        for key, combo, allowed_values in combo_settings:
+            value = settings.get(key)
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                value = str(value)
+                if value in allowed_values:
+                    combo.set(value)
+
+        boolean_settings = (
+            ("enable_thinking", self.var_thinking),
+            ("use_cpu", self.var_use_cpu),
+            ("remove_images", self.var_remove_imgs),
+            ("remove_watermarks", self.var_remove_watermarks),
+            ("remove_metadata", self.var_remove_metadata),
+        )
+        for key, variable in boolean_settings:
+            value = settings.get(key)
+            if isinstance(value, bool):
+                variable.set(value)
+
+        configured_timeout = settings.get("timeout")
+        if (
+            isinstance(configured_timeout, (int, float))
+            and not isinstance(configured_timeout, bool)
+        ):
+            timeout = min(1800, max(0, int(round(configured_timeout))))
+            self.slider_timeout.set(timeout)
+            self._update_timeout_display(timeout)
+
+        redaction_style = settings.get("redaction_style")
+        if isinstance(redaction_style, str) and redaction_style in {
+            "black_white",
+            "white_black",
+            "black_only",
+        }:
+            self.var_redaction_style.set(redaction_style)
+
+        categories = settings.get("categories")
+        if isinstance(categories, dict):
+            for key, variable in self.category_vars.items():
+                value = categories.get(key)
+                if isinstance(value, bool):
+                    variable.set(value)
+
+        window_geometry = settings.get("window_geometry")
+        if isinstance(window_geometry, str) and window_geometry.strip():
+            try:
+                self.geometry(window_geometry)
+            except tk.TclError:
+                pass
+
+        self._update_start_button_state()
+        self._update_apply_button_state()
+        self._update_image_selection_button_state()
+
+    def _save_settings(self):
+        settings = {
+            "lang_code": self.lang_code,
+            "provider": self.combo_provider.get(),
+            "base_url": self.entry_url.get().strip(),
+            "model": self.combo_model.get(),
+            "num_ctx": self.combo_ctx.get(),
+            "chunk_size": self.combo_chunk.get(),
+            "temperature": self.combo_temp.get(),
+            "enable_thinking": self.var_thinking.get(),
+            "use_cpu": self.var_use_cpu.get(),
+            "timeout": int(round(self.slider_timeout.get())),
+            "remove_images": self.var_remove_imgs.get(),
+            "remove_watermarks": self.var_remove_watermarks.get(),
+            "remove_metadata": self.var_remove_metadata.get(),
+            "redaction_style": self.var_redaction_style.get(),
+            "categories": {
+                key: variable.get() for key, variable in self.category_vars.items()
+            },
+            "window_geometry": self.geometry(),
+        }
+        try:
+            CONFIG_PATH.write_text(
+                json.dumps(settings, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            messagebox.showerror(
+                self.t()["dlg_err_title"],
+                self.t()["dlg_err_msg"].format(err=f"config.json: {exc}"),
+            )
+
+    def _on_close(self):
+        self._save_settings()
+        self.destroy()
+
     def load_json_into_table(self):
         tr = self.t()
         path = filedialog.askopenfilename(
@@ -729,7 +980,24 @@ class AnonymizerApp(ctk.CTk):
         self.btn_cancel.configure(text=tr["btn_cancel"])
         self.lbl_status.configure(text=tr["status_ready"] if self.selected_file is None else tr["status_ready_start"])
         self.btn_load_json_tbl.configure(text=tr["btn_load_json"])
+        for tooltip in self._tooltips:
+            tooltip.refresh_text()
         self._update_start_button_state()
+
+    def _add_info_icon(self, parent, tooltip_key: str):
+        icon = ctk.CTkLabel(
+            parent,
+            text="ⓘ",
+            width=14,
+            height=14,
+            text_color="gray",
+            font=ctk.CTkFont(size=11),
+            cursor="hand2",
+        )
+        self._tooltips.append(
+            CTkToolTip(icon, lambda key=tooltip_key: self.t()[key])
+        )
+        return icon
 
     def on_mode_change(self, selected_label: str):
         tr = self.t()
@@ -936,15 +1204,21 @@ class AnonymizerApp(ctk.CTk):
 
         self.section_buttons[section].configure(text="▼" if expanded else "▶")
 
-    def on_provider_change(self, selected_provider: str):
+    def on_provider_change(
+        self,
+        selected_provider: str,
+        preserve_settings: bool = False,
+        preferred_model: str | None = None,
+    ):
         cfg = PROVIDERS[selected_provider]
-        self.entry_url.delete(0, "end")
-        self.entry_url.insert(0, cfg["default_url"])
+        if not preserve_settings:
+            self.entry_url.delete(0, "end")
+            self.entry_url.insert(0, cfg["default_url"])
 
         if selected_provider == "Ollama (Lokal)":
-            self.chk_cpu_only.grid()
+            self.cpu_cell.grid()
         else:
-            self.chk_cpu_only.grid_remove()
+            self.cpu_cell.grid_remove()
 
         if cfg["requires_key"]:
             self.lbl_key.grid(row=4, column=0, padx=12, pady=(5, 10), sticky="w")
@@ -953,7 +1227,7 @@ class AnonymizerApp(ctk.CTk):
             self.lbl_key.grid_forget()
             self.entry_key.grid_forget()
 
-        self.refresh_models()
+        self.refresh_models(preferred_model=preferred_model)
 
     def _update_timeout_display(self, value: float):
         timeout = int(round(value))
@@ -963,7 +1237,7 @@ class AnonymizerApp(ctk.CTk):
             text = self.t()["timeout_seconds"].format(value=timeout)
         self.lbl_timeout_value.configure(text=text)
 
-    def refresh_models(self):
+    def refresh_models(self, preferred_model: str | None = None):
         provider = self.combo_provider.get()
         base_url = self.entry_url.get().strip()
         api_key = self.entry_key.get().strip()
@@ -972,13 +1246,17 @@ class AnonymizerApp(ctk.CTk):
 
         def worker():
             models = fetch_available_models(provider, base_url, api_key)
-            self.after(0, lambda: self._apply_model_list(models))
+            self.after(0, lambda: self._apply_model_list(models, preferred_model))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_model_list(self, models: list[str]):
+    def _apply_model_list(
+        self, models: list[str], preferred_model: str | None = None
+    ):
         self.combo_model.configure(values=models)
-        if models:
+        if preferred_model:
+            self.combo_model.set(preferred_model)
+        elif models:
             self.combo_model.set(models[0])
         self.btn_refresh.configure(state="normal")
 
