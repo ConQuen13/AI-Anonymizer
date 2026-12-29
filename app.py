@@ -10,6 +10,7 @@ import customtkinter as ctk
 from PIL import Image
 from anonymizer import (
     PROVIDERS,
+    NoTextLayerError,
     OperationCancelled,
     analyze_document,
     apply_anonymization,
@@ -1410,6 +1411,8 @@ class AnonymizerApp(ctk.CTk):
             self.after(0, lambda lp=log_path, mp=mapping: self._on_analysis_done(lp, mp))
         except OperationCancelled:
             self.after(0, self._on_cancelled)
+        except NoTextLayerError:
+            self.after(0, self._on_no_text_layer)
         except Exception as e:
             err_msg = str(e)
             self.after(0, lambda: messagebox.showerror(tr["dlg_err_title"], tr["dlg_err_msg"].format(err=err_msg)))
@@ -1503,6 +1506,16 @@ class AnonymizerApp(ctk.CTk):
     def _on_cancelled(self):
         self._set_buttons_busy(False)
         self.lbl_status.configure(text=self.t()["status_cancelled"], text_color="gray")
+
+    def _on_no_text_layer(self):
+        tr = self.t()
+        self._set_buttons_busy(False)
+        self.progress.set(0)
+        self.lbl_status.configure(text=tr["status_ready_start"], text_color="gray")
+        messagebox.showwarning(
+            tr["dlg_no_text_layer_title"],
+            tr["dlg_no_text_layer_msg"],
+        )
 
     def _on_permission_error(self):
         tr = self.t()

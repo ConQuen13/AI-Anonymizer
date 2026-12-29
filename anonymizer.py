@@ -1,4 +1,5 @@
 import json
+import ipaddress
 import re
 import threading
 import time
@@ -40,6 +41,79 @@ PROVIDERS = {
         "fallback_models": ["qwen/qwen-2.5-72b-instruct", "openai/gpt-4o-mini"],
     },
 }
+
+REGEX_PATTERNS = {
+    "EMAIL": re.compile(
+        r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b",
+        re.IGNORECASE,
+    ),
+    "IBAN": re.compile(
+        r"\b[A-Z]{2}\d{2}(?:\s?\d{4}){3,7}\s?\d{0,4}\b",
+        re.IGNORECASE,
+    ),
+    "URL": re.compile(
+        r"""\b(?:https?://|www\.)[^\s<>"')]+(?<![.,;:!?])""",
+        re.IGNORECASE,
+    ),
+    "PHONE": re.compile(
+        r"(?<!\w)(?:(?:\+\d{1,3}|00\d{1,3})[\s()./-]*\(?\d{1,5}\)?"
+        r"(?:[\s./-]*\d{2,}){1,4}|0(?:[\s()./-]*\d){1,5}"
+        r"[\s./-]*\d{3,}(?:[\s./-]*\d{2,}){0,3})(?!\w)"
+    ),
+    "IP": re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
+}
+
+REGEX_CATEGORY_ALIASES = {
+    "EMAIL": "KONTAKT",
+    "URL": "KONTAKT",
+    "PHONE": "KONTAKT",
+    "IBAN": "ID",
+    "IP": "ID",
+}
+
+
+def extract_regex_entities(text: str, allowed_categories: set[str]) -> list[dict]:
+    allowed = {category.upper() for category in allowed_categories}
+    iban_spans = (
+        [match.span() for match in REGEX_PATTERNS["IBAN"].finditer(text)]
+        if {"PHONE", "KONTAKT"}.intersection(allowed)
+        else []
+    )
+    entities = []
+    for pattern_category, pattern in REGEX_PATTERNS.items():
+        if pattern_category in allowed:
+            output_category = pattern_category
+        else:
+            output_category = REGEX_CATEGORY_ALIASES[pattern_category]
+            if output_category not in allowed:
+                continue
+
+        for match in pattern.finditer(text):
+            matched_text = match.group(0).strip()
+            if pattern_category == "PHONE":
+                digits = re.sub(r"\D", "", matched_text)
+                if (
+                    len(digits) < 7
+                    or re.fullmatch(r"\d{4}", matched_text)
+                    or re.match(r"^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b", matched_text)
+                    or re.match(r"^\d{4}-\d{2}-\d{2}\b", matched_text)
+                    or (
+                        "." in matched_text
+                        and re.search(r"\b\d{1,2}\.\d{1,2}\.\d{2,4}\b", matched_text)
+                    )
+                    or any(
+                        match.start() < iban_end and match.end() > iban_start
+                        for iban_start, iban_end in iban_spans
+                    )
+                ):
+                    continue
+            elif pattern_category == "IP":
+                try:
+                    ipaddress.IPv4Address(matched_text)
+                except ipaddress.AddressValueError:
+                    continue
+            entities.append({"text": matched_text, "type": output_category})
+    return entities
 
 
 def extract_document_images(file_path: Path) -> list[dict]:
@@ -113,6 +187,23 @@ def extract_document_images(file_path: Path) -> list[dict]:
 
 class OperationCancelled(Exception):
     pass
+
+
+class NoTextLayerError(Exception):
+    pass
+
+
+def has_pdf_text_layer(file_path: Path, min_chars: int = 20) -> bool:
+    if min_chars <= 0:
+        return True
+
+    text_char_count = 0
+    with pymupdf.open(str(file_path)) as doc:
+        for page in doc:
+            text_char_count += len(page.get_text("text").strip())
+            if text_char_count >= min_chars:
+                return True
+    return False
 
 
 def format_duration(seconds: float) -> str:
@@ -239,17 +330,355 @@ def query_llm(
         return [], llm_duration
 
 
+_ENTITY_EDGE_PUNCTUATION = " \t\r\n.,;:!?\"'`´‘’“”„()[]{}<>"
+_PERSON_TITLES = {"herr", "herrn", "frau", "dr", "prof"}
+_PERSON_S_ENDING_EXCEPTIONS = {
+    "andreas", "boris", "dennis", "doris", "elias", "franz", "hannes",
+    "hans", "iris", "james", "johannes", "jonas", "klaus", "louis",
+    "lukas", "markus", "matthias", "niklas", "thomas", "tobias",
+}
+
+
+def _clean_entity_display(text: str) -> str:
+    return " ".join(text.split()).strip(_ENTITY_EDGE_PUNCTUATION)
+
+
+def _person_base_form(text: str) -> tuple[str, bool, bool]:
+    tokens = _clean_entity_display(text).split()
+    had_title = False
+    while tokens and tokens[0].casefold().rstrip(".") in _PERSON_TITLES:
+        tokens.pop(0)
+        had_title = True
+
+    had_genitive = False
+    if tokens:
+        last_token = tokens[-1]
+        folded_last = last_token.casefold()
+        if folded_last.endswith(("'s", "’s")) and len(last_token) > 2:
+            tokens[-1] = last_token[:-2]
+            had_genitive = True
+        elif (
+            len(last_token) > 3
+            and folded_last.endswith("s")
+            and folded_last not in _PERSON_S_ENDING_EXCEPTIONS
+        ):
+            tokens[-1] = last_token[:-1]
+            had_genitive = True
+    return " ".join(tokens), had_title, had_genitive
+
+
+def _normalize_entity(text: str, category: str) -> str:
+    cleaned = _clean_entity_display(text)
+    normalized_category = category.upper()
+    if normalized_category == "PERSON":
+        cleaned, _, _ = _person_base_form(cleaned)
+    normalized = cleaned.casefold()
+    if normalized_category in {"ID", "KONTAKT"}:
+        normalized = re.sub(r"[\s\-/]+", "", normalized)
+    return normalized
+
+
+def _preferred_canonical_candidate(item: dict) -> tuple:
+    original = _clean_entity_display(str(item["text"]))
+    if item["category"] == "PERSON":
+        base_form, had_title, had_genitive = _person_base_form(original)
+        return (
+            had_title or had_genitive,
+            -len(base_form.split()),
+            -len(base_form),
+            base_form.casefold(),
+            base_form,
+        )
+    return (False, 0, -len(original), original.casefold(), original)
+
+
 def build_replacement_map(all_items: list[dict]) -> dict[str, str]:
-    mapping, counters = {}, {}
-    sorted_items = sorted(all_items, key=lambda x: len(x.get("text", "")), reverse=True)
+    sorted_items = sorted(
+        all_items,
+        key=lambda item: len(str(item.get("text", ""))),
+        reverse=True,
+    )
+    groups = []
+    normalized_groups = {}
+    single_person_groups = {}
+    person_surname_groups = {}
+
     for item in sorted_items:
-        original = item.get("text", "").strip()
-        category = item.get("type", "DATEN").upper()
-        if len(original) < 2 or original in mapping:
+        original = _clean_entity_display(str(item.get("text", "")))
+        category = str(item.get("type", "DATEN")).upper()
+        normalized = _normalize_entity(original, category)
+        if len(original) < 2 or not normalized:
+            continue
+
+        group_key = (category, normalized)
+        group = normalized_groups.get(group_key)
+        person_tokens = normalized.split() if category == "PERSON" else []
+
+        if group is None and category == "PERSON":
+            if len(person_tokens) == 1:
+                surname = person_tokens[0]
+                group = person_surname_groups.get(surname)
+                if group is None:
+                    group = next(
+                        (
+                            candidate
+                            for candidate in groups
+                            if candidate["category"] == "PERSON"
+                            and candidate["person_full_norm"] is not None
+                            and candidate["person_full_norm"].split()[-1] == surname
+                            and surname not in person_surname_groups
+                        ),
+                        None,
+                    )
+                if group is not None:
+                    person_surname_groups[surname] = group
+                    normalized_groups[group_key] = group
+            elif len(person_tokens) > 1:
+                surname = person_tokens[-1]
+                possible_group = single_person_groups.get(surname)
+                if possible_group is not None and possible_group["person_full_norm"] is None:
+                    group = possible_group
+                    group["person_full_norm"] = normalized
+                    person_surname_groups[surname] = group
+                    normalized_groups[group_key] = group
+
+        if group is None:
+            group = {
+                "category": category,
+                "items": [],
+                "person_full_norm": normalized if len(person_tokens) > 1 else None,
+            }
+            groups.append(group)
+            normalized_groups[group_key] = group
+            if category == "PERSON" and len(person_tokens) == 1:
+                single_person_groups.setdefault(person_tokens[0], group)
+
+        group["items"].append({"text": original, "category": category})
+
+    mapping = {}
+    counters = {}
+    for group in groups:
+        canonical_item = min(group["items"], key=_preferred_canonical_candidate)
+        canonical = _preferred_canonical_candidate(canonical_item)[-1]
+        category = group["category"]
+        if len(canonical) < 2 or canonical in mapping:
             continue
         counters[category] = counters.get(category, 0) + 1
-        mapping[original] = f"[{category}_{counters[category]}]"
+        mapping[canonical] = f"[{category}_{counters[category]}]"
     return mapping
+
+
+_COMPANY_CATEGORIES = {"FIRMA", "ORGANISATION", "ORGANIZATION", "ORG", "COMPANY"}
+_LEGAL_FORM_PATTERNS = (
+    r"GmbH[\s._\-/]*&[\s._\-/]*Co\.?[\s._\-/]*KG",
+    r"GmbH",
+    r"KG",
+    r"UG",
+    r"AG",
+    r"OHG",
+    r"GbR",
+    r"e\.?[\s._\-/]*V\.?",
+    r"mbH",
+    r"SE",
+    r"Ltd\.?",
+    r"Inc\.?",
+)
+
+
+def _company_variant_body(original: str, include_optional_legal_form: bool = True) -> str:
+    legal_form_pattern = None
+    core = original
+    for candidate in _LEGAL_FORM_PATTERNS:
+        match = re.search(
+            rf"(?i)[\s._\-/]*(?P<form>{candidate})$",
+            original,
+        )
+        if match:
+            core = original[:match.start()].rstrip(" \t._-/")
+            legal_form_pattern = candidate
+            break
+
+    def token_pattern(token: str) -> str:
+        letters = [character for character in token if character.isalnum()]
+        if not letters:
+            return ""
+        separator = r"[\s._\-/]*"
+        body = separator.join(re.escape(character) for character in letters)
+        if token.endswith("."):
+            body += r"\.?"
+        return body
+
+    def words_pattern(text: str) -> str:
+        words = re.findall(r"[^\W_]+(?:\.[^\W_]+)*\.?", text.strip(), re.UNICODE)
+        patterns = [token_pattern(word) for word in words]
+        patterns = [pattern for pattern in patterns if pattern]
+        return r"[\s._\-/]*".join(patterns)
+
+    core_pattern = words_pattern(core)
+    if legal_form_pattern and core:
+        legal_form = rf"[\s._\-/]*{legal_form_pattern}"
+        if include_optional_legal_form:
+            return rf"{core_pattern}(?:{legal_form})?"
+        return rf"{core_pattern}{legal_form}"
+    return words_pattern(original)
+
+
+_COMPANY_IGNORED_TOKENS = {
+    "gmbh", "kg", "ag", "ohg", "ug", "gbr", "e.v", "ev", "se", "mbh",
+    "co", "ltd", "inc", "und", "der", "die", "das", "für", "von",
+}
+
+
+def _extract_company_tokens(original: str) -> list[str]:
+    core = original
+    for candidate in _LEGAL_FORM_PATTERNS:
+        match = re.search(rf"(?i)[\s._\-/]+(?:{candidate})$", core)
+        if match:
+            core = core[:match.start()].rstrip(" \t._-/")
+            break
+
+    tokens = re.findall(r"[^\W_]+(?:\.[^\W_]+)*\.?", core, re.UNICODE)
+    significant_tokens = []
+    seen = set()
+    for token in tokens:
+        normalized = token.casefold().rstrip(".")
+        is_dotted_abbreviation = bool(re.fullmatch(r"(?:[^\W\d_]\.){2,}", token, re.UNICODE))
+        if normalized in _COMPANY_IGNORED_TOKENS:
+            continue
+        if len(normalized) < 3 and not is_dotted_abbreviation:
+            continue
+        if normalized not in seen:
+            significant_tokens.append(token)
+            seen.add(normalized)
+    return significant_tokens
+
+
+def _company_token_pattern(token: str) -> re.Pattern:
+    return re.compile(
+        rf"(?<![^\W_]){_company_variant_body(token)}(?![^\W_])",
+        re.IGNORECASE,
+    )
+
+
+def _expand_variant_pattern(
+    original: str,
+    placeholder: str,
+    pass_number: int | None = None,
+) -> re.Pattern:
+    raw_original = str(original).strip()
+    reverse_placeholder = re.fullmatch(r"\[[A-Z]+_\d+\]", raw_original, re.IGNORECASE)
+    original = raw_original if reverse_placeholder else _clean_entity_display(raw_original)
+    if not original:
+        return re.compile(r"(?!)")
+
+    placeholder_category = re.search(r"\[([A-Z]+)_\d+\]", placeholder, re.IGNORECASE)
+    category_match = placeholder_category or (
+        re.search(r"\[([A-Z]+)_\d+\]", original, re.IGNORECASE)
+        if reverse_placeholder
+        else None
+    )
+    category = category_match.group(1).upper() if category_match else ""
+
+    if reverse_placeholder:
+        body = re.escape(original)
+        suffix = ""
+    elif category == "PERSON":
+        person_base, _, _ = _person_base_form(original)
+        words = person_base.split()
+        if not words:
+            return re.compile(r"(?!)")
+        name_separator = r"[\s._]+"
+        full_name = name_separator.join(re.escape(word) for word in words)
+        if pass_number == 1:
+            body = full_name
+            suffix = ""
+            return re.compile(rf"(?<![^\W_]){body}(?![^\W_])", re.IGNORECASE)
+        title = r"(?:herrn?|frau|dr\.?|prof\.?)"
+        title_prefix = rf"(?:(?:{title}){name_separator})*"
+        genitive_suffix = r"(?:['’]s|s)?"
+        person_patterns = [rf"{title_prefix}{full_name}{genitive_suffix}"]
+        if len(words) > 1:
+            first_name = re.escape(words[0])
+            first_initial = re.escape(words[0][0])
+            surname = re.escape(words[-1])
+            surname_with_genitive = rf"{surname}{genitive_suffix}"
+            surname_variant = rf"(?:{title}){name_separator}{surname_with_genitive}"
+            person_patterns.extend(
+                [
+                    surname_variant,
+                    rf"{surname_with_genitive},\s*{first_name}",
+                    rf"{surname_with_genitive},\s*{first_initial}\.?",
+                    rf"{first_initial}\.?{name_separator}{surname_with_genitive}",
+                ]
+            )
+        body = rf"(?:{'|'.join(person_patterns)})"
+        suffix = ""
+    elif category in _COMPANY_CATEGORIES:
+        body = _company_variant_body(
+            original,
+            include_optional_legal_form=pass_number != 1,
+        )
+        suffix = ""
+    elif (
+        category in {"ID", "KONTAKT"}
+        and re.search(r"\d", original)
+        and "@" not in original
+        and not re.match(r"(?:https?://|www\.)", original, re.IGNORECASE)
+    ):
+        parts = re.split(r"[\s\-/]+", original.strip())
+        if pass_number == 1:
+            body = r"\s+".join(re.escape(part) for part in parts if part)
+        else:
+            body = r"[\s\-/]*".join(re.escape(part) for part in parts if part)
+        suffix = ""
+    else:
+        words = re.split(r"\s+", original)
+        body = r"\s+".join(re.escape(word) for word in words)
+        suffix = ""
+
+    return re.compile(rf"(?<![^\W_]){body}{suffix}(?![^\W_])", re.IGNORECASE)
+
+
+def _replacement_patterns_for_pass(
+    original: str,
+    placeholder: str,
+    pass_number: int,
+) -> list[re.Pattern]:
+    if pass_number == 3:
+        category_match = re.search(r"\[([A-Z]+)_\d+\]", placeholder, re.IGNORECASE)
+        category = category_match.group(1).upper() if category_match else ""
+        if category in _COMPANY_CATEGORIES:
+            return [
+                _company_token_pattern(token)
+                for token in _extract_company_tokens(original)
+            ]
+        return []
+    return [_expand_variant_pattern(original, placeholder, pass_number)]
+
+
+def _is_exact_pdf_word(rect: pymupdf.Rect, variant: str, words: list[tuple]) -> bool:
+    edge_separators = r"^[\W_]+|[\W_]+$"
+    normalized_variant = re.sub(edge_separators, "", variant, flags=re.UNICODE).casefold()
+    overlapping_words = [
+        word[4]
+        for word in words
+        if rect.intersects(pymupdf.Rect(word[:4]))
+    ]
+    return (
+        len(overlapping_words) == 1
+        and re.sub(
+            edge_separators, "", overlapping_words[0], flags=re.UNICODE
+        ).casefold()
+        == normalized_variant
+    )
+
+
+def _rect_overlap_ratio(rect_a: pymupdf.Rect, rect_b: pymupdf.Rect) -> float:
+    intersection_width = max(0.0, min(rect_a.x1, rect_b.x1) - max(rect_a.x0, rect_b.x0))
+    intersection_height = max(0.0, min(rect_a.y1, rect_b.y1) - max(rect_a.y0, rect_b.y0))
+    intersection_area = intersection_width * intersection_height
+    smaller_area = min(rect_a.width * rect_a.height, rect_b.width * rect_b.height)
+    return intersection_area / smaller_area if smaller_area > 0 else 0.0
 
 
 def get_all_docx_paragraphs(doc) -> list[Paragraph]:
@@ -423,20 +852,24 @@ def remove_docx_metadata(doc: docx.Document) -> int:
 def replace_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]):
     if not paragraph.text:
         return
-    for original in sorted(mapping.keys(), key=len, reverse=True):
-        placeholder = mapping[original]
-        if original in paragraph.text:
-            replaced_in_run = False
-            for run in paragraph.runs:
-                if original in run.text:
-                    run.text = run.text.replace(original, placeholder)
-                    replaced_in_run = True
-            if not replaced_in_run and original in paragraph.text:
-                new_text = paragraph.text.replace(original, placeholder)
-                if paragraph.runs:
-                    paragraph.runs[0].text = new_text
-                    for r in paragraph.runs[1:]:
-                        r.text = ""
+    ordered_entries = sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True)
+    for pass_number in (1, 2, 3):
+        for original, placeholder in ordered_entries:
+            for pattern in _replacement_patterns_for_pass(
+                original, placeholder, pass_number
+            ):
+                for run in paragraph.runs:
+                    replaced_text, replacements = pattern.subn(placeholder, run.text)
+                    if replacements:
+                        run.text = replaced_text
+
+                paragraph_text = paragraph.text
+                if pattern.search(paragraph_text):
+                    new_text = pattern.sub(placeholder, paragraph_text)
+                    if paragraph.runs:
+                        paragraph.runs[0].text = new_text
+                        for run in paragraph.runs[1:]:
+                            run.text = ""
 
 
 def analyze_document(
@@ -472,7 +905,12 @@ def analyze_document(
 
     active_cats = enabled_categories or []
     allowed_set = set(active_cats)
-    system_prompt = build_system_prompt(active_cats, lang_code, enable_thinking=enable_thinking)
+    ai_allowed_categories = allowed_set.intersection(t["categories"])
+    system_prompt = build_system_prompt(
+        [category for category in active_cats if category in ai_allowed_categories],
+        lang_code,
+        enable_thinking=enable_thinking,
+    )
     effective_chunk_size = max(1, int(chunk_size))
     effective_overlap = max(
         0,
@@ -515,19 +953,23 @@ def analyze_document(
             base_msg = t["status_block"].format(idx=idx, total=len(chunks), model=model_name)
             report((idx - 1) / max(len(chunks), 1), f"{base_msg} • {elapsed_str}")
 
-            items, dur = query_llm(
-                chunk, provider, base_url, model_name, api_key, system_prompt, allowed_set,
-                lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
-                use_cpu=use_cpu,
-                timeout=timeout,
-            )
-            found_items.extend(items)
-            total_ai_seconds += dur
+            found_items.extend(extract_regex_entities(chunk, allowed_set))
+            if ai_allowed_categories:
+                items, dur = query_llm(
+                    chunk, provider, base_url, model_name, api_key, system_prompt, ai_allowed_categories,
+                    lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
+                    use_cpu=use_cpu,
+                    timeout=timeout,
+                )
+                found_items.extend(items)
+                total_ai_seconds += dur
 
         check_cancelled()
         mapping = build_replacement_map(found_items)
 
     elif suffix == ".pdf":
+        if not has_pdf_text_layer(file_path):
+            raise NoTextLayerError(str(file_path))
         doc = pymupdf.open(str(file_path))
         for page_num, page in enumerate(doc, 1):
             page_chunks = split_text_into_chunks(page.get_text("text"))
@@ -542,14 +984,16 @@ def analyze_document(
                 ) / max(len(doc), 1)
                 report(progress, f"{base_msg} • {elapsed_str}")
 
-                items, dur = query_llm(
-                    chunk, provider, base_url, model_name, api_key, system_prompt, allowed_set,
-                    lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
-                    use_cpu=use_cpu,
-                    timeout=timeout,
-                )
-                found_items.extend(items)
-                total_ai_seconds += dur
+                found_items.extend(extract_regex_entities(chunk, allowed_set))
+                if ai_allowed_categories:
+                    items, dur = query_llm(
+                        chunk, provider, base_url, model_name, api_key, system_prompt, ai_allowed_categories,
+                        lang_code=lang_code, num_ctx=num_ctx, enable_thinking=enable_thinking, temperature=temperature,
+                        use_cpu=use_cpu,
+                        timeout=timeout,
+                    )
+                    found_items.extend(items)
+                    total_ai_seconds += dur
 
         check_cancelled()
         mapping = build_replacement_map(found_items)
@@ -785,19 +1229,50 @@ def apply_anonymization(
         for page in doc:
             check_cancelled()
             page_area = page.rect.width * page.rect.height
-            for original in sorted(mapping.keys(), key=len, reverse=True):
-                placeholder = mapping[original]
-                for rect in page.search_for(original):
-                    # Sicherheitsnetz: normale Textzeilen sind flach (< 40 pt hoch).
-                    # Hohe Boxen sind fast immer diagonaler Wasserzeichen-Text.
-                    if rect.height > 40 or (rect.width * rect.height) > page_area * 0.15:
-                        continue
-                    page.add_redact_annot(
-                        rect,
-                        text=placeholder if show_redaction_text else None,
-                        fill=redaction_fill,
-                        text_color=redaction_text_color,
+            page_text = page.get_text("text")
+            page_words = page.get_text("words")
+            redacted_rects = []
+            ordered_entries = sorted(
+                mapping.items(), key=lambda item: len(item[0]), reverse=True
+            )
+            for pass_number in (1, 2, 3):
+                for original, placeholder in ordered_entries:
+                    search_patterns = _replacement_patterns_for_pass(
+                        original, placeholder, pass_number
                     )
+                    matched_variants = {
+                        match.group(0)
+                        for search_pattern in search_patterns
+                        for match in search_pattern.finditer(page_text)
+                    }
+                    for variant in sorted(matched_variants, key=len, reverse=True):
+                        sub_variants = (
+                            [part.strip() for part in variant.splitlines() if part.strip()]
+                            if "\n" in variant or "\r" in variant
+                            else [variant]
+                        )
+                        for sub_variant in sub_variants:
+                            for rect in page.search_for(sub_variant):
+                                # Hohe Boxen sind fast immer diagonaler Wasserzeichen-Text.
+                                if rect.height > 40 or (rect.width * rect.height) > page_area * 0.15:
+                                    continue
+                                if (
+                                    len(sub_variant.strip()) <= 4
+                                    and not _is_exact_pdf_word(rect, sub_variant, page_words)
+                                ):
+                                    continue
+                                if any(
+                                    _rect_overlap_ratio(rect, existing_rect) > 0.5
+                                    for existing_rect in redacted_rects
+                                ):
+                                    continue
+                                redacted_rects.append(rect)
+                                page.add_redact_annot(
+                                    rect,
+                                    text=placeholder if show_redaction_text else None,
+                                    fill=redaction_fill,
+                                    text_color=redaction_text_color,
+                                )
             if remove_images:
                 for img_info in page.get_images(full=True):
                     if selected_xrefs is not None and str(img_info[0]) not in selected_xrefs:
