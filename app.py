@@ -1467,7 +1467,14 @@ class AnonymizerApp(ctk.CTk):
                 elapsed=res["elapsed_str"],
                 ai_time=res["ai_time_str"],
             )
-            self.after(0, lambda: self._on_success(res["out_path"], msg))
+            leaks = res.get("remaining_leaks", [])
+            verification_ran = bool(mapping)
+            self.after(
+                0,
+                lambda: self._on_apply_success(
+                    res["out_path"], msg, leaks, verification_ran
+                ),
+            )
         except OperationCancelled:
             self.after(0, self._on_cancelled)
         except PermissionError:
@@ -1525,6 +1532,41 @@ class AnonymizerApp(ctk.CTk):
     def _on_success(self, out_path: Path, message: str):
         tr = self.t()
         self._set_buttons_busy(False)
+        if messagebox.askyesno(tr["dlg_done_title"], message):
+            os.startfile(out_path.parent)
+
+    def _on_apply_success(
+        self,
+        out_path: Path,
+        message: str,
+        remaining_leaks: list[dict],
+        verification_ran: bool,
+    ):
+        tr = self.t()
+        self._set_buttons_busy(False)
+        if verification_ran and remaining_leaks:
+            count = len(remaining_leaks)
+            self.lbl_status.configure(
+                text=tr["verify_warning_status"].format(count=count),
+                text_color="orange",
+            )
+            details = "\n".join(
+                tr["verify_item"].format(
+                    location=leak["location"],
+                    text=" ".join(leak["text"].split()),
+                    placeholder=leak["placeholder"],
+                )
+                for leak in remaining_leaks[:5]
+            )
+            messagebox.showwarning(
+                tr["verify_warning_title"],
+                tr["verify_warning_msg"].format(count=count, details=details),
+            )
+        elif verification_ran:
+            self.lbl_status.configure(
+                text=tr["verify_success"],
+                text_color="green",
+            )
         if messagebox.askyesno(tr["dlg_done_title"], message):
             os.startfile(out_path.parent)
 

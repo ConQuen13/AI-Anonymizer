@@ -872,6 +872,58 @@ def replace_in_paragraph(paragraph: Paragraph, mapping: dict[str, str]):
                             run.text = ""
 
 
+def verify_anonymized_document(out_path: Path, mapping: dict[str, str]) -> list[dict]:
+    if not mapping:
+        return []
+
+    suffix = out_path.suffix.lower()
+    if suffix == ".pdf":
+        with pymupdf.open(str(out_path)) as doc:
+            text_units = [
+                (f"Seite {page_number}", page.get_text("text"))
+                for page_number, page in enumerate(doc, 1)
+            ]
+    elif suffix == ".docx":
+        doc = docx.Document(str(out_path))
+        text_units = [
+            (f"Absatz {paragraph_number}", paragraph.text)
+            for paragraph_number, paragraph in enumerate(get_all_docx_paragraphs(doc), 1)
+        ]
+    else:
+        raise ValueError("Only .docx and .pdf files are supported.")
+
+    placeholders = re.compile(r"\[[A-Z]+_\d+\]", re.IGNORECASE)
+    ordered_entries = sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True)
+    remaining_leaks = []
+    seen = set()
+    for location, text in text_units:
+        placeholder_spans = [match.span() for match in placeholders.finditer(text)]
+        for original, placeholder in ordered_entries:
+            for pass_number in (1, 2, 3):
+                for pattern in _replacement_patterns_for_pass(
+                    original, placeholder, pass_number
+                ):
+                    for match in pattern.finditer(text):
+                        if any(
+                            match.start() < placeholder_end
+                            and match.end() > placeholder_start
+                            for placeholder_start, placeholder_end in placeholder_spans
+                        ):
+                            continue
+                        key = (location, match.group(0).casefold(), placeholder.casefold())
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        remaining_leaks.append(
+                            {
+                                "location": location,
+                                "text": match.group(0),
+                                "placeholder": placeholder,
+                            }
+                        )
+    return remaining_leaks
+
+
 def analyze_document(
     file_path: Path,
     provider: str = "Ollama (Lokal)",
@@ -1191,10 +1243,17 @@ def apply_anonymization(
         check_cancelled()
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.docx")
         doc.save(str(out_path))
+        remaining_leaks = verify_anonymized_document(out_path, mapping) if mapping else []
 
         total_elapsed = format_duration(time.perf_counter() - start_total)
         report(1.0, t["status_done"].format(elapsed=total_elapsed, ai_time="0.0 s", filename=out_path.name))
-        return {"out_path": out_path, "log_path": log_path, "elapsed_str": total_elapsed, "ai_time_str": "0.0 s"}
+        return {
+            "out_path": out_path,
+            "log_path": log_path,
+            "elapsed_str": total_elapsed,
+            "ai_time_str": "0.0 s",
+            "remaining_leaks": remaining_leaks,
+        }
 
     elif suffix == ".pdf":
         check_cancelled()
@@ -1292,10 +1351,17 @@ def apply_anonymization(
         check_cancelled()
         out_path = file_path.with_name(f"{file_path.stem}_anonymisiert.pdf")
         doc.save(str(out_path), garbage=4, deflate=True)
+        remaining_leaks = verify_anonymized_document(out_path, mapping) if mapping else []
 
         total_elapsed = format_duration(time.perf_counter() - start_total)
         report(1.0, t["status_done"].format(elapsed=total_elapsed, ai_time="0.0 s", filename=out_path.name))
-        return {"out_path": out_path, "log_path": log_path, "elapsed_str": total_elapsed, "ai_time_str": "0.0 s"}
+        return {
+            "out_path": out_path,
+            "log_path": log_path,
+            "elapsed_str": total_elapsed,
+            "ai_time_str": "0.0 s",
+            "remaining_leaks": remaining_leaks,
+        }
 
     raise ValueError("Only .docx and .pdf files are supported.")
 
