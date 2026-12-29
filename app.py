@@ -129,7 +129,9 @@ class AnonymizerApp(ctk.CTk):
         self.processing_busy = False
         self.current_mode = "anon"  # "anon" oder "restore"
         self.cancel_event: threading.Event | None = None
-        self.table_rows: list[tuple[ctk.CTkFrame, ctk.CTkEntry, ctk.CTkEntry]] = []
+        self.table_rows: list[
+            tuple[ctk.CTkFrame, ctk.CTkEntry, ctk.CTkEntry, ctk.CTkLabel]
+        ] = []
         self._table_row_order: dict[ctk.CTkFrame, int] = {}
         self._next_table_row_order = 0
         self._table_sort_modes: dict[str, str] = {}
@@ -545,12 +547,18 @@ class AnonymizerApp(ctk.CTk):
         col_head.grid(row=2, column=0, sticky="ew", padx=16, pady=(2, 2))
         col_head.columnconfigure(0, weight=3)
         col_head.columnconfigure(1, weight=2)
+        col_head.columnconfigure(2, weight=2)
 
         self.lbl_col_orig = ctk.CTkLabel(col_head, text="", font=ctk.CTkFont(size=12, weight="bold"), text_color="gray")
         self.lbl_col_orig.grid(row=0, column=0, sticky="w", padx=(2, 4))
 
         self.lbl_col_repl = ctk.CTkLabel(col_head, text="", font=ctk.CTkFont(size=12, weight="bold"), text_color="gray")
         self.lbl_col_repl.grid(row=0, column=1, sticky="w", padx=(4, 28))
+
+        self.lbl_col_location = ctk.CTkLabel(
+            col_head, text="", font=ctk.CTkFont(size=12, weight="bold"), text_color="gray"
+        )
+        self.lbl_col_location.grid(row=0, column=2, sticky="w", padx=(4, 4))
 
         # Scrollbarer Tabellenkörper
         self.table_scroll = ctk.CTkScrollableFrame(self.right_panel)
@@ -782,7 +790,7 @@ class AnonymizerApp(ctk.CTk):
             messagebox.showerror(tr["dlg_err_title"], tr["dlg_err_msg"].format(err=str(e)))
 
     def clear_table(self):
-        for row_frame, _, _ in self.table_rows:
+        for row_frame, _, _, _ in self.table_rows:
             row_frame.destroy()
         self.table_rows.clear()
         self._table_row_order.clear()
@@ -793,8 +801,13 @@ class AnonymizerApp(ctk.CTk):
         self._apply_table_filter_and_sort()
         self._update_apply_button_state()
 
-    def populate_table(self, mapping: dict[str, str], analyzed: bool = False):
-        for row_frame, _, _ in self.table_rows:
+    def populate_table(
+        self,
+        mapping: dict[str, str],
+        analyzed: bool = False,
+        locations: dict[str, list[str]] | None = None,
+    ):
+        for row_frame, _, _, _ in self.table_rows:
             row_frame.destroy()
         self.table_rows.clear()
         self._table_row_order.clear()
@@ -804,13 +817,40 @@ class AnonymizerApp(ctk.CTk):
         )
 
         for orig, repl in mapping.items():
-            self.add_table_row(orig, repl, update_state=False)
+            self.add_table_row(
+                orig,
+                repl,
+                self._format_locations((locations or {}).get(orig, [])),
+                update_state=False,
+            )
 
         self._apply_table_filter_and_sort()
         self.table_scroll._parent_canvas.yview_moveto(0.0)
         self._update_apply_button_state()
 
-    def add_table_row(self, orig: str = "", repl: str = "", update_state: bool = True):
+    @staticmethod
+    def _format_locations(locations: list[str]) -> str:
+        if not locations:
+            return "–"
+
+        shown = locations[:3]
+        if all(location.startswith("S. ") for location in shown):
+            display = "S. " + ", ".join(location[3:] for location in shown)
+        elif all(location.startswith("Block ") for location in shown):
+            display = "Block " + ", ".join(location[6:] for location in shown)
+        else:
+            display = ", ".join(shown)
+        if len(locations) > 3:
+            display += f" (+{len(locations) - 3})"
+        return display
+
+    def add_table_row(
+        self,
+        orig: str = "",
+        repl: str = "",
+        location: str = "–",
+        update_state: bool = True,
+    ):
         if self.lbl_tbl_empty.winfo_ismapped():
             self.lbl_tbl_empty.pack_forget()
 
@@ -818,6 +858,7 @@ class AnonymizerApp(ctk.CTk):
         row_frame.pack(fill="x", pady=2)
         row_frame.columnconfigure(0, weight=3)
         row_frame.columnconfigure(1, weight=2)
+        row_frame.columnconfigure(2, weight=2)
 
         entry_orig = ctk.CTkEntry(row_frame)
         entry_orig.insert(0, orig)
@@ -827,14 +868,23 @@ class AnonymizerApp(ctk.CTk):
         entry_repl.insert(0, repl)
         entry_repl.grid(row=0, column=1, sticky="ew", padx=(0, 4))
 
+        lbl_location = ctk.CTkLabel(
+            row_frame,
+            text=location,
+            anchor="w",
+            width=90,
+            text_color="gray",
+        )
+        lbl_location.grid(row=0, column=2, sticky="ew", padx=(4, 4))
+
         btn_del = ctk.CTkButton(
             row_frame, text="✕", width=28, height=28,
             fg_color="gray30", hover_color="#B91C1C",
             command=lambda rf=row_frame: self.remove_table_row(rf),
         )
-        btn_del.grid(row=0, column=2)
+        btn_del.grid(row=0, column=3)
 
-        self.table_rows.append((row_frame, entry_orig, entry_repl))
+        self.table_rows.append((row_frame, entry_orig, entry_repl, lbl_location))
         self._table_row_order[row_frame] = self._next_table_row_order
         self._next_table_row_order += 1
         if update_state:
@@ -842,7 +892,7 @@ class AnonymizerApp(ctk.CTk):
             self._update_apply_button_state()
 
     def remove_table_row(self, row_frame: ctk.CTkFrame):
-        for idx, (rf, eo, er) in enumerate(self.table_rows):
+        for idx, (rf, eo, er, _) in enumerate(self.table_rows):
             if rf == row_frame:
                 rf.destroy()
                 self.table_rows.pop(idx)
@@ -872,7 +922,7 @@ class AnonymizerApp(ctk.CTk):
 
         search_term = self.entry_tbl_filter.get().casefold()
         visible_rows = []
-        for row_frame, entry_orig, entry_repl in self.table_rows:
+        for row_frame, entry_orig, entry_repl, _ in self.table_rows:
             row_frame.pack_forget()
             if (
                 not search_term
@@ -901,7 +951,7 @@ class AnonymizerApp(ctk.CTk):
         rows_in_insertion_order = sorted(
             self.table_rows, key=lambda row: self._table_row_order[row[0]]
         )
-        for _, entry_orig, entry_repl in rows_in_insertion_order:
+        for _, entry_orig, entry_repl, _ in rows_in_insertion_order:
             orig = entry_orig.get().strip()
             repl = entry_repl.get().strip()
             if orig and repl:
@@ -969,6 +1019,7 @@ class AnonymizerApp(ctk.CTk):
         self.btn_add_row.configure(text=tr["btn_add_row"])
         self.lbl_col_orig.configure(text=tr["tbl_col_orig"])
         self.lbl_col_repl.configure(text=tr["tbl_col_repl"])
+        self.lbl_col_location.configure(text=tr["tbl_col_location"])
         self.entry_tbl_filter.configure(placeholder_text=tr["tbl_filter_placeholder"])
         self.lbl_tbl_sort.configure(text=tr["tbl_sort_label"])
         selected_sort_mode = self._table_sort_modes.get(
@@ -1408,7 +1459,13 @@ class AnonymizerApp(ctk.CTk):
             )
             log_path: Path | None = res["log_path"]
             mapping: dict[str, str] = res.get("mapping", {})
-            self.after(0, lambda lp=log_path, mp=mapping: self._on_analysis_done(lp, mp))
+            locations: dict[str, list[str]] = res.get("locations", {})
+            self.after(
+                0,
+                lambda lp=log_path, mp=mapping, loc=locations: self._on_analysis_done(
+                    lp, mp, loc
+                ),
+            )
         except OperationCancelled:
             self.after(0, self._on_cancelled)
         except NoTextLayerError:
@@ -1418,7 +1475,12 @@ class AnonymizerApp(ctk.CTk):
             self.after(0, lambda: messagebox.showerror(tr["dlg_err_title"], tr["dlg_err_msg"].format(err=err_msg)))
             self.after(0, lambda: self._set_buttons_busy(False))
 
-    def _on_analysis_done(self, log_path: Path | None, fallback_mapping: dict[str, str]):
+    def _on_analysis_done(
+        self,
+        log_path: Path | None,
+        fallback_mapping: dict[str, str],
+        locations: dict[str, list[str]] | None = None,
+    ):
         mapping = fallback_mapping
         if log_path is not None and log_path.exists():
             try:
@@ -1430,7 +1492,7 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_json.configure(
             text=self.selected_json.name if self.selected_json is not None else self.t()["no_json"]
         )
-        self.populate_table(mapping, analyzed=True)
+        self.populate_table(mapping, analyzed=True, locations=locations)
 
         # Erzwingt sofortiges Neuzeichnen der Scroll-Fläche im CTkScrollableFrame
         self.table_scroll.update_idletasks()

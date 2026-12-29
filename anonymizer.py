@@ -468,6 +468,56 @@ def build_replacement_map(all_items: list[dict]) -> dict[str, str]:
     return mapping
 
 
+def build_location_map(
+    all_items: list[dict],
+    mapping: dict[str, str],
+) -> dict[str, list[str]]:
+    entries = []
+    for canonical, placeholder in mapping.items():
+        category_match = re.search(r"\[([A-Z]+)_\d+\]", placeholder, re.IGNORECASE)
+        if category_match:
+            category = category_match.group(1).upper()
+            entries.append(
+                (canonical, category, _normalize_entity(canonical, category))
+            )
+
+    locations: dict[str, list[str]] = {canonical: [] for canonical, _, _ in entries}
+    seen_locations: dict[str, set[str]] = {canonical: set() for canonical, _, _ in entries}
+    for item in all_items:
+        location = item.get("location")
+        if not location:
+            continue
+        text = _clean_entity_display(str(item.get("text", "")))
+        category = str(item.get("type", "DATEN")).upper()
+        normalized = _normalize_entity(text, category)
+        matching_canonicals = [
+            canonical
+            for canonical, canonical_category, canonical_normalized in entries
+            if canonical_category == category and canonical_normalized == normalized
+        ]
+
+        if not matching_canonicals and category == "PERSON":
+            person_tokens = normalized.split()
+            if person_tokens:
+                surname = person_tokens[-1]
+                matching_canonicals = [
+                    canonical
+                    for canonical, canonical_category, canonical_normalized in entries
+                    if canonical_category == category
+                    and canonical_normalized.split()[-1:] == [surname]
+                    and (
+                        len(person_tokens) == 1
+                        or len(canonical_normalized.split()) == 1
+                    )
+                ][:1]
+
+        for canonical in matching_canonicals:
+            if location not in seen_locations[canonical]:
+                locations[canonical].append(location)
+                seen_locations[canonical].add(location)
+    return locations
+
+
 _COMPANY_CATEGORIES = {"FIRMA", "ORGANISATION", "ORGANIZATION", "ORG", "COMPANY"}
 _LEGAL_FORM_PATTERNS = (
     r"GmbH[\s._\-/]*&[\s._\-/]*Co\.?[\s._\-/]*KG",
@@ -1005,7 +1055,10 @@ def analyze_document(
             base_msg = t["status_block"].format(idx=idx, total=len(chunks), model=model_name)
             report((idx - 1) / max(len(chunks), 1), f"{base_msg} • {elapsed_str}")
 
-            found_items.extend(extract_regex_entities(chunk, allowed_set))
+            found_items.extend(
+                {**item, "location": f"Block {idx}"}
+                for item in extract_regex_entities(chunk, allowed_set)
+            )
             if ai_allowed_categories:
                 items, dur = query_llm(
                     chunk, provider, base_url, model_name, api_key, system_prompt, ai_allowed_categories,
@@ -1013,7 +1066,10 @@ def analyze_document(
                     use_cpu=use_cpu,
                     timeout=timeout,
                 )
-                found_items.extend(items)
+                found_items.extend(
+                    {**item, "location": f"Block {idx}"}
+                    for item in items
+                )
                 total_ai_seconds += dur
 
         check_cancelled()
@@ -1036,7 +1092,10 @@ def analyze_document(
                 ) / max(len(doc), 1)
                 report(progress, f"{base_msg} • {elapsed_str}")
 
-                found_items.extend(extract_regex_entities(chunk, allowed_set))
+                found_items.extend(
+                    {**item, "location": f"S. {page_num}"}
+                    for item in extract_regex_entities(chunk, allowed_set)
+                )
                 if ai_allowed_categories:
                     items, dur = query_llm(
                         chunk, provider, base_url, model_name, api_key, system_prompt, ai_allowed_categories,
@@ -1044,13 +1103,18 @@ def analyze_document(
                         use_cpu=use_cpu,
                         timeout=timeout,
                     )
-                    found_items.extend(items)
+                    found_items.extend(
+                        {**item, "location": f"S. {page_num}"}
+                        for item in items
+                    )
                     total_ai_seconds += dur
 
         check_cancelled()
         mapping = build_replacement_map(found_items)
     else:
         raise ValueError("Only .docx and .pdf files are supported.")
+
+    locations = build_location_map(found_items, mapping) if mapping else {}
 
     if mapping:
         log_path = file_path.with_name(f"{file_path.stem}_ersetzungen.json")
@@ -1064,6 +1128,7 @@ def analyze_document(
     )
     return {
         "mapping": mapping,
+        "locations": locations,
         "log_path": log_path,
         "elapsed_str": total_elapsed,
         "ai_time_str": ai_elapsed,
