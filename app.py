@@ -423,22 +423,42 @@ class AnonymizerApp(ctk.CTk):
         self.combo_chunk_overlap.set("150")
         self.combo_chunk_overlap.grid(row=2, column=3, padx=(0, 12), pady=(4, 10), sticky="w")
 
+        grouping_label_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
+        grouping_label_cell.grid(row=3, column=0, padx=(12, 4), pady=(0, 8), sticky="w")
+        self.lbl_grouping_mode = ctk.CTkLabel(grouping_label_cell, text="")
+        self.lbl_grouping_mode.pack(side="left")
+        self._add_info_icon(grouping_label_cell, "tip_grouping_mode").pack(
+            side="left", padx=(4, 0)
+        )
+        self.var_grouping_mode = ctk.StringVar(value="compact")
+        self._grouping_mode_labels: dict[str, str] = {}
+        self.combo_grouping_mode = ctk.CTkComboBox(
+            self.adv_content,
+            values=[],
+            state="readonly",
+            width=120,
+            command=self._on_grouping_mode_change,
+        )
+        self.combo_grouping_mode.grid(
+            row=3, column=1, padx=(0, 8), pady=(0, 8), sticky="w"
+        )
+
         thinking_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
-        thinking_cell.grid(row=3, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
+        thinking_cell.grid(row=4, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
         self.var_thinking = ctk.BooleanVar(value=False)
         self.chk_think = ctk.CTkCheckBox(thinking_cell, text="", variable=self.var_thinking)
         self.chk_think.pack(side="left")
         self._add_info_icon(thinking_cell, "tip_think").pack(side="left", padx=(4, 0))
 
         self.cpu_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
-        self.cpu_cell.grid(row=4, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
+        self.cpu_cell.grid(row=5, column=0, columnspan=4, padx=12, pady=(0, 8), sticky="w")
         self.var_use_cpu = ctk.BooleanVar(value=False)
         self.chk_cpu_only = ctk.CTkSwitch(self.cpu_cell, text="", variable=self.var_use_cpu)
         self.chk_cpu_only.pack(side="left")
         self._add_info_icon(self.cpu_cell, "tip_cpu").pack(side="left", padx=(4, 0))
 
         timeout_label_cell = ctk.CTkFrame(self.adv_content, fg_color="transparent")
-        timeout_label_cell.grid(row=5, column=0, padx=(12, 4), pady=(0, 10), sticky="w")
+        timeout_label_cell.grid(row=6, column=0, padx=(12, 4), pady=(0, 10), sticky="w")
         self.lbl_timeout = ctk.CTkLabel(timeout_label_cell, text="")
         self.lbl_timeout.pack(side="left")
         self._add_info_icon(timeout_label_cell, "tip_timeout").pack(side="left", padx=(4, 0))
@@ -450,9 +470,9 @@ class AnonymizerApp(ctk.CTk):
             command=self._update_timeout_display,
         )
         self.slider_timeout.set(180)
-        self.slider_timeout.grid(row=5, column=1, columnspan=2, padx=(0, 8), pady=(0, 10), sticky="ew")
+        self.slider_timeout.grid(row=6, column=1, columnspan=2, padx=(0, 8), pady=(0, 10), sticky="ew")
         self.lbl_timeout_value = ctk.CTkLabel(self.adv_content, text="")
-        self.lbl_timeout_value.grid(row=5, column=3, padx=(0, 12), pady=(0, 10), sticky="e")
+        self.lbl_timeout_value.grid(row=6, column=3, padx=(0, 12), pady=(0, 10), sticky="e")
         self._update_timeout_display(180)
 
         # 3c. PDF-Schwärzungsstil
@@ -618,6 +638,27 @@ class AnonymizerApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # --- TABELLEN-HILFSMETHODEN ---
+    def _refresh_grouping_mode_options(self):
+        tr = self.t()
+        options = (
+            (tr["grouping_compact"], "compact"),
+            (tr["grouping_grouped"], "grouped"),
+            (tr["grouping_separate"], "separate"),
+        )
+        self._grouping_mode_labels = {
+            label: mode for label, mode in options
+        }
+        self.combo_grouping_mode.configure(values=list(self._grouping_mode_labels))
+        selected_label = next(
+            label for label, mode in options if mode == self.var_grouping_mode.get()
+        )
+        self.combo_grouping_mode.set(selected_label)
+
+    def _on_grouping_mode_change(self, selected_label: str):
+        mode = self._grouping_mode_labels.get(selected_label)
+        if mode is not None:
+            self.var_grouping_mode.set(mode)
+
     def _load_settings(self):
         settings = {}
         try:
@@ -643,6 +684,15 @@ class AnonymizerApp(ctk.CTk):
         )
         self.combo_lang.set(language_name)
         self.apply_language()
+
+        grouping_mode = settings.get("grouping_mode")
+        if isinstance(grouping_mode, str) and grouping_mode in {
+            "compact",
+            "grouped",
+            "separate",
+        }:
+            self.var_grouping_mode.set(grouping_mode)
+            self._refresh_grouping_mode_options()
 
         provider = settings.get("provider")
         if not isinstance(provider, str) or provider not in PROVIDERS:
@@ -737,6 +787,7 @@ class AnonymizerApp(ctk.CTk):
             "num_ctx": self.combo_ctx.get(),
             "chunk_size": self.combo_chunk.get(),
             "chunk_overlap": self.combo_chunk_overlap.get(),
+            "grouping_mode": self.var_grouping_mode.get(),
             "temperature": self.combo_temp.get(),
             "enable_thinking": self.var_thinking.get(),
             "use_cpu": self.var_use_cpu.get(),
@@ -1005,6 +1056,8 @@ class AnonymizerApp(ctk.CTk):
         self.lbl_ctx.configure(text=tr["lbl_ctx"])
         self.lbl_chunk.configure(text=tr["lbl_chunk"])
         self.lbl_chunk_overlap.configure(text=tr["lbl_chunk_overlap"])
+        self.lbl_grouping_mode.configure(text=tr["lbl_grouping_mode"])
+        self._refresh_grouping_mode_options()
         self.lbl_temp.configure(text=tr["lbl_temp"])
         self.chk_think.configure(text=tr["chk_think"])
         self.chk_cpu_only.configure(text=tr["chk_cpu_only"])
@@ -1454,6 +1507,7 @@ class AnonymizerApp(ctk.CTk):
                 temperature=float(self.combo_temp.get() or 0.0),
                 chunk_size=int(self.combo_chunk.get() or 3500),
                 chunk_overlap=int(self.combo_chunk_overlap.get() or 0),
+                grouping_mode=self.var_grouping_mode.get(),
                 use_cpu=self.var_use_cpu.get(),
                 timeout=int(self.slider_timeout.get()) or None,
             )

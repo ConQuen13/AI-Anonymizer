@@ -61,6 +61,12 @@ REGEX_PATTERNS = {
         r"[\s./-]*\d{3,}(?:[\s./-]*\d{2,}){0,3})(?!\w)"
     ),
     "IP": re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
+    "DATUM": re.compile(
+        r"(?<![^\W_])(?:"
+        r"(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])\.\d{4}"
+        r"|\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])"
+        r")(?![^\W_])(?!\.\d)"
+    ),
 }
 
 REGEX_CATEGORY_ALIASES = {
@@ -69,6 +75,7 @@ REGEX_CATEGORY_ALIASES = {
     "PHONE": "KONTAKT",
     "IBAN": "ID",
     "IP": "ID",
+    "DATUM": "DATUM",
 }
 
 
@@ -392,12 +399,53 @@ def _preferred_canonical_candidate(item: dict) -> tuple:
     return (False, 0, -len(original), original.casefold(), original)
 
 
-def build_replacement_map(all_items: list[dict]) -> dict[str, str]:
+def _person_alias_info(text: str) -> tuple[str, str, bool] | None:
+    cleaned = _clean_entity_display(text)
+    if "," in cleaned:
+        surname, given = (part.strip() for part in cleaned.split(",", 1))
+        surname_parts = surname.split()
+        given_parts = given.split()
+        if len(surname_parts) == 1 and len(given_parts) == 1:
+            given_name = given_parts[0].rstrip(".")
+            return (
+                _normalize_entity(surname, "PERSON"),
+                given_name.casefold(),
+                len(given_name) == 1,
+            )
+
+    parts = cleaned.split()
+    if len(parts) == 2 and len(parts[0].rstrip(".")) == 1:
+        initial = parts[0].rstrip(".").casefold()
+        return _normalize_entity(parts[1], "PERSON"), initial, True
+    return None
+
+
+def build_replacement_map(
+    all_items: list[dict],
+    grouping_mode: str = "compact",
+) -> dict[str, str]:
+    if grouping_mode not in {"compact", "grouped", "separate"}:
+        raise ValueError(f"Unsupported grouping mode: {grouping_mode}")
+
     sorted_items = sorted(
         all_items,
         key=lambda item: len(str(item.get("text", ""))),
         reverse=True,
     )
+    if grouping_mode == "separate":
+        mapping = {}
+        counters = {}
+        seen_spellings = set()
+        for item in sorted_items:
+            original = _clean_entity_display(str(item.get("text", "")))
+            category = str(item.get("type", "DATEN")).upper()
+            if len(original) < 2 or original in seen_spellings:
+                continue
+            seen_spellings.add(original)
+            counters[category] = counters.get(category, 0) + 1
+            mapping[original] = f"[{category}_{counters[category]}]"
+        return mapping
+
     groups = []
     normalized_groups = {}
     single_person_groups = {}
@@ -413,6 +461,7 @@ def build_replacement_map(all_items: list[dict]) -> dict[str, str]:
         group_key = (category, normalized)
         group = normalized_groups.get(group_key)
         person_tokens = normalized.split() if category == "PERSON" else []
+        is_person_alias = category == "PERSON" and _person_alias_info(original) is not None
 
         if group is None and category == "PERSON":
             if len(person_tokens) == 1:
@@ -446,14 +495,59 @@ def build_replacement_map(all_items: list[dict]) -> dict[str, str]:
             group = {
                 "category": category,
                 "items": [],
-                "person_full_norm": normalized if len(person_tokens) > 1 else None,
+                "person_full_norm": (
+                    normalized
+                    if len(person_tokens) > 1
+                    and not (grouping_mode == "grouped" and is_person_alias)
+                    else None
+                ),
             }
             groups.append(group)
             normalized_groups[group_key] = group
             if category == "PERSON" and len(person_tokens) == 1:
                 single_person_groups.setdefault(person_tokens[0], group)
 
-        group["items"].append({"text": original, "category": category})
+        if not any(existing["text"] == original for existing in group["items"]):
+            group["items"].append({"text": original, "category": category})
+
+    if grouping_mode == "grouped":
+        merged_groups = set()
+        full_person_groups = [
+            group
+            for group in groups
+            if group["category"] == "PERSON" and group["person_full_norm"] is not None
+        ]
+        for alias_group in groups:
+            if alias_group["category"] != "PERSON":
+                continue
+            for item in alias_group["items"]:
+                alias_info = _person_alias_info(item["text"])
+                if alias_info is None:
+                    continue
+                surname, given_name, is_initial = alias_info
+                candidates = []
+                for candidate in full_person_groups:
+                    full_name = candidate["person_full_norm"].split()
+                    if len(full_name) < 2 or full_name[-1] != surname:
+                        continue
+                    first_name = full_name[0]
+                    if (
+                        first_name.startswith(given_name)
+                        if is_initial
+                        else first_name == given_name
+                    ):
+                        candidates.append(candidate)
+                if len(candidates) == 1 and candidates[0] is not alias_group:
+                    target = candidates[0]
+                    for alias_item in alias_group["items"]:
+                        if not any(
+                            existing["text"] == alias_item["text"]
+                            for existing in target["items"]
+                        ):
+                            target["items"].append(alias_item)
+                    merged_groups.add(id(alias_group))
+                    break
+        groups = [group for group in groups if id(group) not in merged_groups]
 
     mapping = {}
     counters = {}
@@ -464,7 +558,22 @@ def build_replacement_map(all_items: list[dict]) -> dict[str, str]:
         if len(canonical) < 2 or canonical in mapping:
             continue
         counters[category] = counters.get(category, 0) + 1
-        mapping[canonical] = f"[{category}_{counters[category]}]"
+        placeholder = f"[{category}_{counters[category]}]"
+        if grouping_mode == "compact":
+            mapping[canonical] = placeholder
+            continue
+
+        group_spellings = sorted(
+            {item["text"] for item in group["items"]},
+            key=lambda spelling: (
+                spelling != canonical,
+                -len(spelling),
+                spelling.casefold(),
+                spelling,
+            ),
+        )
+        for spelling in group_spellings:
+            mapping.setdefault(spelling, placeholder)
     return mapping
 
 
@@ -478,11 +587,17 @@ def build_location_map(
         if category_match:
             category = category_match.group(1).upper()
             entries.append(
-                (canonical, category, _normalize_entity(canonical, category))
+                (
+                    canonical,
+                    placeholder,
+                    category,
+                    _clean_entity_display(canonical),
+                    _normalize_entity(canonical, category),
+                )
             )
 
-    locations: dict[str, list[str]] = {canonical: [] for canonical, _, _ in entries}
-    seen_locations: dict[str, set[str]] = {canonical: set() for canonical, _, _ in entries}
+    locations: dict[str, list[str]] = {canonical: [] for canonical, *_ in entries}
+    seen_locations: dict[str, set[str]] = {canonical: set() for canonical, *_ in entries}
     for item in all_items:
         location = item.get("location")
         if not location:
@@ -490,31 +605,54 @@ def build_location_map(
         text = _clean_entity_display(str(item.get("text", "")))
         category = str(item.get("type", "DATEN")).upper()
         normalized = _normalize_entity(text, category)
-        matching_canonicals = [
-            canonical
-            for canonical, canonical_category, canonical_normalized in entries
-            if canonical_category == category and canonical_normalized == normalized
+        category_entries = [
+            entry for entry in entries if entry[2] == category
         ]
-
-        if not matching_canonicals and category == "PERSON":
+        matching_entries = [
+            entry for entry in category_entries if entry[3] == text
+        ]
+        if not matching_entries:
+            matching_entries = [
+                entry for entry in category_entries if entry[3].casefold() == text.casefold()
+            ]
+        if not matching_entries:
+            matching_entries = [
+                entry for entry in category_entries if entry[4] == normalized
+            ]
+        if not matching_entries:
+            matching_entries = [
+                entry
+                for entry in category_entries
+                if any(
+                    pattern.fullmatch(text)
+                    for pattern in _replacement_patterns_for_pass(
+                        entry[0], entry[1], 2
+                    )
+                )
+            ]
+        if not matching_entries and category == "PERSON":
             person_tokens = normalized.split()
             if person_tokens:
                 surname = person_tokens[-1]
-                matching_canonicals = [
-                    canonical
-                    for canonical, canonical_category, canonical_normalized in entries
-                    if canonical_category == category
-                    and canonical_normalized.split()[-1:] == [surname]
+                matching_entries = [
+                    entry
+                    for entry in category_entries
+                    if entry[4].split()[-1:] == [surname]
                     and (
                         len(person_tokens) == 1
-                        or len(canonical_normalized.split()) == 1
+                        or len(entry[4].split()) == 1
                     )
                 ][:1]
 
-        for canonical in matching_canonicals:
-            if location not in seen_locations[canonical]:
-                locations[canonical].append(location)
-                seen_locations[canonical].add(location)
+        if matching_entries:
+            placeholder = matching_entries[0][1]
+            grouped_entries = [
+                entry for entry in entries if entry[1] == placeholder
+            ]
+            for canonical, *_ in grouped_entries:
+                if location not in seen_locations[canonical]:
+                    locations[canonical].append(location)
+                    seen_locations[canonical].add(location)
     return locations
 
 
@@ -576,6 +714,11 @@ def _company_variant_body(original: str, include_optional_legal_form: bool = Tru
 _COMPANY_IGNORED_TOKENS = {
     "gmbh", "kg", "ag", "ohg", "ug", "gbr", "e.v", "ev", "se", "mbh",
     "co", "ltd", "inc", "und", "der", "die", "das", "für", "von",
+    "technik", "haustechnik", "bau", "system", "systeme", "service",
+    "services", "gruppe", "group", "partner", "holding", "consulting",
+    "management", "projekt", "projekte", "handel", "vertrieb", "industrie",
+    "energie", "software", "solutions", "media", "digital", "immobilien",
+    "logistik", "engineering", "werk", "werke",
 }
 
 
@@ -595,7 +738,7 @@ def _extract_company_tokens(original: str) -> list[str]:
         is_dotted_abbreviation = bool(re.fullmatch(r"(?:[^\W\d_]\.){2,}", token, re.UNICODE))
         if normalized in _COMPANY_IGNORED_TOKENS:
             continue
-        if len(normalized) < 3 and not is_dotted_abbreviation:
+        if len(normalized) < 4 and not is_dotted_abbreviation:
             continue
         if normalized not in seen:
             significant_tokens.append(token)
@@ -729,6 +872,23 @@ def _rect_overlap_ratio(rect_a: pymupdf.Rect, rect_b: pymupdf.Rect) -> float:
     intersection_area = intersection_width * intersection_height
     smaller_area = min(rect_a.width * rect_a.height, rect_b.width * rect_b.height)
     return intersection_area / smaller_area if smaller_area > 0 else 0.0
+
+
+def _is_specific_company_sub_variant(sub_variant: str) -> bool:
+    tokens = re.findall(r"[^\W_]+(?:\.[^\W_]+)*\.?", sub_variant, re.UNICODE)
+    return any(
+        token.casefold().rstrip(".") not in _COMPANY_IGNORED_TOKENS
+        and len(token.casefold().rstrip(".")) >= 4
+        for token in tokens
+    )
+
+
+def _rects_are_near(rect: pymupdf.Rect, anchor: pymupdf.Rect) -> bool:
+    line_height = max(rect.height, anchor.height)
+    max_gap = line_height * 2
+    vertical_gap = max(0, anchor.y0 - rect.y1, rect.y0 - anchor.y1)
+    horizontal_gap = max(0, anchor.x0 - rect.x1, rect.x0 - anchor.x1)
+    return vertical_gap <= max_gap and horizontal_gap <= max_gap
 
 
 def get_all_docx_paragraphs(doc) -> list[Paragraph]:
@@ -991,6 +1151,7 @@ def analyze_document(
     use_cpu: bool = False,
     timeout: Optional[int] = 180,
     chunk_overlap: int = 150,
+    grouping_mode: str = "compact",
 ) -> dict:
     """Analysiert das Dokument per KI und speichert eine JSON nur bei Treffern."""
     t = TRANSLATIONS.get(lang_code, TRANSLATIONS["de"])
@@ -1073,7 +1234,7 @@ def analyze_document(
                 total_ai_seconds += dur
 
         check_cancelled()
-        mapping = build_replacement_map(found_items)
+        mapping = build_replacement_map(found_items, grouping_mode=grouping_mode)
 
     elif suffix == ".pdf":
         if not has_pdf_text_layer(file_path):
@@ -1110,7 +1271,7 @@ def analyze_document(
                     total_ai_seconds += dur
 
         check_cancelled()
-        mapping = build_replacement_map(found_items)
+        mapping = build_replacement_map(found_items, grouping_mode=grouping_mode)
     else:
         raise ValueError("Only .docx and .pdf files are supported.")
 
@@ -1375,28 +1536,70 @@ def apply_anonymization(
                             if "\n" in variant or "\r" in variant
                             else [variant]
                         )
-                        for sub_variant in sub_variants:
-                            for rect in page.search_for(sub_variant):
-                                # Hohe Boxen sind fast immer diagonaler Wasserzeichen-Text.
-                                if rect.height > 40 or (rect.width * rect.height) > page_area * 0.15:
-                                    continue
-                                if (
-                                    len(sub_variant.strip()) <= 4
-                                    and not _is_exact_pdf_word(rect, sub_variant, page_words)
-                                ):
-                                    continue
-                                if any(
-                                    _rect_overlap_ratio(rect, existing_rect) > 0.5
-                                    for existing_rect in redacted_rects
-                                ):
-                                    continue
-                                redacted_rects.append(rect)
-                                page.add_redact_annot(
-                                    rect,
-                                    text=placeholder if show_redaction_text else None,
-                                    fill=redaction_fill,
-                                    text_color=redaction_text_color,
+                        category_match = re.search(
+                            r"\[([A-Z]+)_\d+\]", placeholder, re.IGNORECASE
+                        )
+                        category = category_match.group(1).upper() if category_match else ""
+                        is_multiline_company = (
+                            category in _COMPANY_CATEGORIES
+                            and ("\n" in variant or "\r" in variant)
+                        )
+                        search_candidates = []
+                        if is_multiline_company:
+                            specific_sub_variants = [
+                                sub_variant
+                                for sub_variant in sub_variants
+                                if _is_specific_company_sub_variant(sub_variant)
+                            ]
+                            general_sub_variants = [
+                                sub_variant
+                                for sub_variant in sub_variants
+                                if not _is_specific_company_sub_variant(sub_variant)
+                            ]
+                            specific_candidates = [
+                                (sub_variant, rect)
+                                for sub_variant in specific_sub_variants
+                                for rect in page.search_for(sub_variant)
+                            ]
+                            specific_rects = [rect for _, rect in specific_candidates]
+                            search_candidates.extend(specific_candidates)
+                            for sub_variant in general_sub_variants:
+                                search_candidates.extend(
+                                    (sub_variant, rect)
+                                    for rect in page.search_for(sub_variant)
+                                    if any(
+                                        _rects_are_near(rect, anchor)
+                                        for anchor in specific_rects
+                                    )
                                 )
+                        else:
+                            search_candidates.extend(
+                                (sub_variant, rect)
+                                for sub_variant in sub_variants
+                                for rect in page.search_for(sub_variant)
+                            )
+
+                        for sub_variant, rect in search_candidates:
+                            # Hohe Boxen sind fast immer diagonaler Wasserzeichen-Text.
+                            if rect.height > 40 or (rect.width * rect.height) > page_area * 0.15:
+                                continue
+                            if (
+                                len(sub_variant.strip()) <= 4
+                                and not _is_exact_pdf_word(rect, sub_variant, page_words)
+                            ):
+                                continue
+                            if any(
+                                _rect_overlap_ratio(rect, existing_rect) > 0.5
+                                for existing_rect in redacted_rects
+                            ):
+                                continue
+                            redacted_rects.append(rect)
+                            page.add_redact_annot(
+                                rect,
+                                text=placeholder if show_redaction_text else None,
+                                fill=redaction_fill,
+                                text_color=redaction_text_color,
+                            )
             if remove_images:
                 for img_info in page.get_images(full=True):
                     if selected_xrefs is not None and str(img_info[0]) not in selected_xrefs:
@@ -1454,7 +1657,14 @@ def deanonymize_document(
     check_cancelled()
     report(0.2, t["status_loading_json"])
     raw_mapping: dict[str, str] = json.loads(json_path.read_text(encoding="utf-8"))
-    reverse_mapping = {placeholder: original for original, placeholder in raw_mapping.items() if placeholder}
+    reverse_mapping = {}
+    for original, placeholder in sorted(
+        raw_mapping.items(),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    ):
+        if placeholder and placeholder not in reverse_mapping:
+            reverse_mapping[placeholder] = original
 
     suffix = file_path.suffix.lower()
     clean_stem = file_path.stem.removesuffix("_anonymisiert")
